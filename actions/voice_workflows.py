@@ -183,22 +183,61 @@ def voice_workflows(parameters: dict, **_kwargs) -> str:
         return _remove(params)
     if action == "run":
         return _run(params)
-    return "Choose action: list, add, remove, or run."
+    if action == "list_chains":
+        from core.workflow_engine import list_workflow_chains
+        return json.dumps(list_workflow_chains(), indent=2)
+    if action == "add_chain":
+        from core.workflow_engine import save_workflow_chain
+        steps = params.get("steps") or []
+        if isinstance(steps, str):
+            try:
+                steps = json.loads(steps)
+            except Exception as e:
+                return f"Invalid steps JSON: {e}"
+        try:
+            saved = save_workflow_chain(
+                name=str(params.get("name", "")),
+                steps=steps,
+                phrase=str(params.get("phrase", "")),
+                description=str(params.get("description", "")),
+            )
+            return f"Saved multi-step workflow '{saved['name']}' ({len(saved['steps'])} steps)."
+        except Exception as e:
+            return f"Could not save chain workflow: {e}"
+    if action == "run_chain":
+        from core.workflow_engine import run_workflow_chain
+        target = str(params.get("name", "") or params.get("phrase", "")).strip()
+        if not target:
+            return "Provide workflow name or template name (e.g. dev_health_check, morning_ops, workspace_audit)."
+        def _exec(tool_name: str, args: dict) -> str:
+            from core.action_loader import discover_actions
+            reg = discover_actions(_BASE / "actions")
+            if reg.has(tool_name):
+                return reg.run(tool_name, args, {})
+            if tool_name == "system_status":
+                from actions.system_monitor import get_system_status
+                return json.dumps(get_system_status())
+            return f"Tool '{tool_name}' unavailable."
+        res = run_workflow_chain(
+            target, _exec,
+            context_vars={"workspace": str(params.get("path", "") or _BASE)},
+            dry_run=bool(params.get("dry_run", False)),
+        )
+        return json.dumps(res, indent=2)
+    return "Choose action: list, add, remove, run, list_chains, add_chain, or run_chain."
 
 
 TOOL = {
     "name": "voice_workflows",
     "description": (
-        "Create, list, remove, or trigger saved developer voice workflows. "
-        "A workflow is limited to opening a VS Code workspace/file, listing project files, "
-        "checking Git status, running confirmed tests, or local architecture analysis. "
-        "Never stores arbitrary shell commands or executes project edits."
+        "Create, list, remove, or trigger saved developer voice workflows AND multi-step chained "
+        "automation workflows/templates (dev_health_check, morning_ops, workspace_audit)."
     ),
     "parameters": {
         "type": "OBJECT",
         "properties": {
-            "action": {"type": "STRING", "description": "list | add | remove | run"},
-            "name": {"type": "STRING", "description": "Workflow name"},
+            "action": {"type": "STRING", "description": "list | add | remove | run | list_chains | add_chain | run_chain"},
+            "name": {"type": "STRING", "description": "Workflow or template name"},
             "phrase": {"type": "STRING", "description": "Spoken trigger phrase"},
             "workflow_action": {
                 "type": "STRING",
@@ -209,6 +248,11 @@ TOOL = {
                 "type": "STRING",
                 "description": "Optional design pattern for architecture_report (default all)",
             },
+            "steps": {
+                "type": "STRING",
+                "description": "JSON array of chain steps [{tool, args, if_contains, on_error}] for add_chain",
+            },
+            "dry_run": {"type": "BOOLEAN", "description": "Preview chain steps without executing"},
         },
         "required": ["action"],
     },

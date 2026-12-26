@@ -110,25 +110,119 @@ def _get_cpu_temp() -> float:
     return -1.0
 
 
+def _get_gpu_vram() -> tuple[float | None, float | None]:
+    try:
+        import pynvml  # type: ignore
+        pynvml.nvmlInit()
+        h = pynvml.nvmlDeviceGetHandleByIndex(0)
+        mi = pynvml.nvmlDeviceGetMemoryInfo(h)
+        return round(mi.used / (1024 ** 3), 2), round(mi.total / (1024 ** 3), 2)
+    except Exception:
+        return None, None
+
+
+_METRIC_HISTORY: list[dict] = []
+
+
 def get_system_status() -> dict:
-    """Snapshot of current system metrics for the system_status tool."""
-    cpu  = psutil.cpu_percent(interval=0.2)
+    """Rich snapshot of current system metrics, storage, top processes, battery & health insights."""
+    cpu  = psutil.cpu_percent(interval=0.15)
+    per_core = psutil.cpu_percent(interval=None, percpu=True)
     ram  = psutil.virtual_memory()
     temp = _get_cpu_temp()
     gpu  = _get_gpu_usage()
+    vram_used, vram_total = _get_gpu_vram()
 
     boot_time   = psutil.boot_time()
     uptime_secs = time.time() - boot_time
     uptime_h    = int(uptime_secs // 3600)
     uptime_m    = int((uptime_secs % 3600) // 60)
 
+    # Disk usage (root / C:\)
+    disk_info = {}
+    try:
+        import os as _os_mod
+        root_p = "C:\\" if _OS == "Windows" else "/"
+        if not _os_mod.path.exists(root_p):
+            root_p = "/"
+        du = psutil.disk_usage(root_p)
+        disk_info = {
+            "percent": round(du.percent, 1),
+            "free_gb": round(du.free / 1024 ** 3, 1),
+            "total_gb": round(du.total / 1024 ** 3, 1),
+        }
+    except Exception:
+        pass
+
+    # Battery (laptops)
+    battery_pct = None
+    power_plugged = None
+    try:
+        bat = psutil.sensors_battery()
+        if bat is not None:
+            battery_pct = round(float(bat.percent), 1)
+            power_plugged = bool(bat.power_plugged)
+    except Exception:
+        pass
+
+    # Top memory/CPU processes
+    top_procs: list[dict] = []
+    try:
+        procs = []
+        for p in psutil.process_iter(["pid", "name", "memory_percent"]):
+            info = p.info
+            if info and (info.get("memory_percent") or 0) > 0.3:
+                procs.append({
+                    "pid": info["pid"],
+                    "name": (info.get("name") or "")[:32],
+                    "ram_pct": round(float(info.get("memory_percent") or 0.0), 1),
+                })
+        procs.sort(key=lambda x: x["ram_pct"], reverse=True)
+        top_procs = procs[:5]
+    except Exception:
+        pass
+
+    # Anomaly detection & health score
+    anomalies: list[str] = []
+    if cpu >= 85.0:
+        anomalies.append(f"High CPU load ({cpu:.1f}%)")
+    if ram.percent >= 88.0:
+        anomalies.append(f"High RAM pressure ({ram.percent:.1f}%)")
+    if temp > 0 and temp >= 82.0:
+        anomalies.append(f"Elevated CPU temperature ({temp:.1f}°C)")
+    if disk_info.get("percent", 0) >= 92.0:
+        anomalies.append(f"Low disk space ({disk_info.get('free_gb')} GB free)")
+    if battery_pct is not None and not power_plugged and battery_pct <= 15.0:
+        anomalies.append(f"Low battery ({battery_pct:.0f}%)")
+
+    _METRIC_HISTORY.append({"ts": time.time(), "cpu": cpu, "ram": ram.percent})
+    if len(_METRIC_HISTORY) > 30:
+        _METRIC_HISTORY.pop(0)
+    if len(_METRIC_HISTORY) >= 5:
+        ram_delta = _METRIC_HISTORY[-1]["ram"] - _METRIC_HISTORY[0]["ram"]
+        if ram_delta >= 8.0:
+            anomalies.append(f"RAM usage climbed +{ram_delta:.1f}% across recent checks")
+
+    health_score = max(0, min(100, int(round(
+        100.0 - 0.35 * max(0.0, cpu - 50.0) - 0.55 * max(0.0, ram.percent - 55.0) - 10.0 * len(anomalies)
+    ))))
+
     return {
         "cpu_percent":   round(cpu, 1),
+        "cpu_per_core":  [round(c, 1) for c in per_core[:16]],
         "ram_percent":   round(ram.percent, 1),
         "ram_used_gb":   round(ram.used   / 1024 ** 3, 1),
         "ram_total_gb":  round(ram.total  / 1024 ** 3, 1),
         "cpu_temp_c":    round(temp, 1) if temp > 0 else None,
         "gpu_percent":   round(gpu,  1) if gpu  >= 0 else None,
+        "gpu_vram_used_gb": vram_used,
+        "gpu_vram_total_gb": vram_total,
+        "disk":          disk_info,
+        "battery_percent": battery_pct,
+        "power_plugged": power_plugged,
+        "top_processes": top_procs,
+        "anomalies":     anomalies,
+        "health_score":  health_score,
         "uptime":        f"{uptime_h}h {uptime_m}m",
         "process_count": len(psutil.pids()),
     }

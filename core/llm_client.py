@@ -336,10 +336,10 @@ def call_llm_text(
 ) -> str:
     """
     Simple text-only generation (no tools).
-    Used by planner, executor, error_handler, code_helper, dev_agent.
+    Supports both Ollama and OpenAI-compatible servers.
     """
     url, default_model = get_llm_settings()
-    endpoint = f"{url}/api/chat"
+    provider = get_llm_provider()
     m        = model or default_model
 
     messages: list[dict] = []
@@ -347,7 +347,15 @@ def call_llm_text(
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
 
-    payload = {"model": m, "messages": messages, "stream": False, "keep_alive": -1, "options": {"num_predict": 600}}
+    if provider == "openai":
+        payload = {"model": m, "messages": messages, "stream": False, "max_tokens": 600}
+        resp = requests.post(f"{url}/v1/chat/completions", json=payload, timeout=timeout)
+        resp.raise_for_status()
+        choice = resp.json().get("choices", [{}])[0]
+        return (choice.get("message", {}).get("content") or "").strip()
+
+    endpoint = f"{url}/api/chat"
+    payload = {"model": m, "messages": messages, "stream": False, "keep_alive": -1, "options": {"num_predict": 600, "num_gpu": 99}}
 
     try:
         resp = requests.post(endpoint, json=payload, timeout=timeout)

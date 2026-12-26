@@ -18,6 +18,7 @@ import uuid
 from typing import Any
 
 from storage.database import IntelligenceDB
+from core.local_nlp import analyze_nuance
 
 
 INTENT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -88,17 +89,28 @@ class IntentClassifier:
     def classify(self, text: str) -> dict[str, Any]:
         s = (text or "").strip()
         if not s:
-            return {"primary": "general", "all": ["general"], "language": "en", "steps": []}
+            return {
+                "primary": "general", "all": ["general"], "language": "en",
+                "steps": [], "explicit_style_override": None, "nuance": analyze_nuance(""),
+            }
 
+        nuance = analyze_nuance(s)
+        negated = set(nuance.get("negated_terms", []))
         matched: list[str] = []
         for intent, pat in INTENT_PATTERNS:
-            if pat.search(s):
+            m = pat.search(s)
+            if m:
+                # Skip intent if its trigger token is directly inside a negation scope
+                # (e.g. "don't open chrome, just tell me why it crashed")
+                hit_words = set(re.findall(r"[a-z0-9_]+", m.group(0).casefold()))
+                if hit_words and negated and hit_words.issubset(negated | {"open", "launch", "use", "run"}):
+                    continue
                 matched.append(intent)
 
         # Decompose multi-step requests connected by "and", "then", ","
         steps = self._decompose_steps(s)
-        if len(matched) >= 2 or len(steps) >= 2:
-            primary = "multi_step" if len(matched) >= 2 else matched[0]
+        if len(matched) >= 2:
+            primary = "multi_step"
         elif matched:
             primary = matched[0]
         else:
@@ -110,6 +122,7 @@ class IntentClassifier:
             "language": detect_language(s),
             "steps": steps,
             "explicit_style_override": detect_explicit_style_override(s),
+            "nuance": nuance,
         }
 
     @staticmethod

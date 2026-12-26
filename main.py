@@ -53,6 +53,7 @@ from ui import JerryUI
 from memory.memory_manager import (
     load_memory, update_memory, format_memory_for_prompt,
     save_session_summary, pop_last_session,
+    save_session_checkpoint, format_checkpoint_for_prompt,
     search_memory, set_trim_notifier,
 )
 
@@ -70,9 +71,25 @@ from actions.background_monitor import (
 )
 from actions.web_search        import _news as _fetch_news_sync
 from memory.config_manager     import (
-    get_brief_enabled, get_media_resolution, get_proactive_audio_enabled,
-    get_push_to_talk_enabled, get_thinking_enabled, get_turn_tuning, get_voice,
-    get_wake_word_enabled, save_wake_word_enabled,    get_input_device, get_output_device,
+    AVAILABLE_VOICES,
+    get_active_voice_profile,
+    get_brief_enabled, get_continuous_screen_allowed, get_media_resolution, get_offline_mode,
+    get_proactive_audio_enabled, get_push_to_talk_enabled, get_thinking_enabled,
+    get_translation_target, get_turn_tuning, get_voice,
+    get_wake_word_enabled, save_continuous_screen_allowed, save_wake_word_enabled,
+    get_input_device, get_output_device,
+)
+from core.conversation_archive import (
+    ConversationSessionRecorder,
+    format_conversations_for_recall,
+    format_recent_conversations_context,
+    get_latest_previous_conversation,
+    mark_conversation_reminded,
+)
+from core.screen_watch import (
+    can_capture_continuous_screen,
+    compute_frame_signature,
+    frames_differ,
 )
 from core.plugin_loader        import discover_plugins
 from core                      import undo as undo_stack
@@ -326,8 +343,37 @@ def _render_prompt(template: str, values: dict) -> str:
 
 
 def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    try:
+        from memory.config_manager import get_gemini_key
+        k = get_gemini_key()
+        if k:
+            return k
+    except Exception:
+        pass
+    try:
+        with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
+            return json.load(f).get("gemini_api_key", "")
+    except Exception:
+        return ""
+
+
+def _is_auth_key_error(err_str: str) -> bool:
+    """True ONLY when Gemini explicitly reports the API key itself is invalid/rejected.
+    WebSocket 1007 without an API-key message means payload/schema mismatch, NOT a bad key."""
+    low = (err_str or "").lower()
+    if any(tok in low for tok in (
+        "api key not valid",
+        "api_key_invalid",
+        "invalid api key",
+        "api key expired",
+        "api_key_expired",
+        "unauthenticated",
+        "credentials are invalid",
+    )):
+        return True
+    if "permission_denied" in low and "api key" in low:
+        return True
+    return False
 
 
 def _load_system_prompt() -> str:
@@ -506,6 +552,51 @@ TOOL_DECLARATIONS = [
         },
     },
     {
+        "name": "recall_conversations",
+        "description": (
+            "Search and retrieve past conversations from timestamped JSON archives "
+            "and saved conversation notes. Call this whenever Master asks to be "
+            "reminded about previous conversations, what you talked about earlier, "
+            "yesterday, on a specific date, or about a past topic."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "query": {
+                    "type": "STRING",
+                    "description": "Topic keyword, 'today', 'yesterday', or YYYY-MM-DD date. Leave empty for recent conversations.",
+                },
+                "limit": {
+                    "type": "INTEGER",
+                    "description": "Maximum archived conversations to return (default 4).",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "set_screen_watch",
+        "description": (
+            "Enable or disable continuous live screen viewing when Master explicitly "
+            "allows or revokes permission (e.g. 'I allow you to see my screen at all times', "
+            "'watch my screen continuously', or 'stop watching my screen')."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "enabled": {
+                    "type": "BOOLEAN",
+                    "description": "True when Master grants ongoing permission to see the screen; False to stop.",
+                },
+                "reason": {
+                    "type": "STRING",
+                    "description": "Optional brief note describing Master's instruction.",
+                },
+            },
+            "required": ["enabled"],
+        },
+    },
+    {
         "name": "undo",
         "description": (
             "Reverse the last change YOU made to this computer — a file you "
@@ -650,6 +741,12 @@ class JerryLive:
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
         self._session_log: list[str] = []          # conversation turns for end-of-session summary
+        self._continuous_screen_allowed: bool = get_continuous_screen_allowed()
+        self._screen_watch_paused_reason: str = ""
+        self._conv_archive = ConversationSessionRecorder(
+            assistant_name=getattr(self.ui, "assistant_name", "Jerry")
+        )
+        self.ui.on_continuous_screen_toggle = self._on_continuous_screen_toggle
 
         self._enhanced_live = True  # proactive audio; auto-disabled if the server rejects it
         self._tuned_live    = True  # turn-taking / media / thinking knobs; same fallback
@@ -688,6 +785,8 @@ class JerryLive:
         self._awake            = not self._wake_enabled
         self._wake_detector: WakeWordDetector | None = None
         self._wake_sleep_timeout = WAKE_SLEEP_TIMEOUT
+        self._standby_stop = threading.Event()
+        self._standby_thread: threading.Thread | None = None
 
         # Restore the saved push-to-talk preference. Doing it here rather than
         # in __init__ means the hotkey thread only exists once there is a
@@ -703,20 +802,31 @@ class JerryLive:
         self.ui.on_wake_toggle   = self._ui_wake_toggle   # (enable: bool) -> str
         self.ui.on_wake_manual   = self._ui_wake_manual   # () -> toggle awake/asleep
         self.ui.on_wake_install  = self._ui_wake_install  # () -> (ok, msg)
+        self.ui.on_custom_wake_triggered = lambda: (
+            print("[CustomWake] Backend wake(show_window=False)"),
+            self.wake(reason="voice wake", show_window=False),
+        )
 
         # Load saved Custom Voice Wake config off the startup thread (single audio owner).
         self._init_custom_wake_async()
+
+        # Bind vocal speak callback for Google Meet Interview Host
+        try:
+            from core.meet_interview_host import get_meet_interview_host
+            get_meet_interview_host().bind_callbacks(on_speak=self.speak)
+        except Exception:
+            pass
 
     def _init_custom_wake_async(self) -> None:
         def _boot():
             try:
                 from memory.config_manager import CONFIG_FILE
-                from core.desktop_lifecycle import load_launch_wake_config
+                from core.desktop_lifecycle import resolve_launch_wake_config
                 win = getattr(self.ui, "_win", None)
                 wake_eng = getattr(win, "_wake_engine", None)
                 if wake_eng is None:
                     return
-                cfg = load_launch_wake_config(CONFIG_FILE)
+                cfg = resolve_launch_wake_config(CONFIG_FILE)
                 if cfg.get("voice_wake_enabled"):
                     res = wake_eng.configure_atomic(
                         phrase=str(cfg.get("wake_phrase") or "Hey Jerry"),
@@ -727,6 +837,7 @@ class JerryLive:
                         enabled=True,
                         load_backend=True,
                     )
+                    print(f"[CustomWake] {res}")
                     if res.get("ok"):
                         self.ui.write_log(f"SYS: Custom wake '{res.get('active_phrase')}' — {res.get('status')}")
                     else:
@@ -734,6 +845,53 @@ class JerryLive:
             except Exception as _we:
                 print(f"[CustomWake] ⚠ Init skipped: {_we}")
         threading.Thread(target=_boot, daemon=True, name="JerryWakeBoot").start()
+
+    def _start_standby_wake_mic(self) -> None:
+        """Listen offline/between Live connects so 'Hey Jerry' still wakes & opens JERRY."""
+        win = getattr(self.ui, "_win", None)
+        cwe = getattr(win, "_wake_engine", None)
+        need = bool((cwe is not None and cwe._enabled and cwe._recognizer is not None)
+                    or (self._wake_enabled and self._wake_detector is not None))
+        if not need:
+            return
+        if self._standby_thread is not None and self._standby_thread.is_alive():
+            return
+        self._standby_stop.clear()
+
+        def _standby_loop():
+            def _cb(indata, frames, ti, st):
+                if self._standby_stop.is_set():
+                    return
+                if cwe is not None and cwe._enabled and not cwe._paused and not self.ui.muted:
+                    try:
+                        cwe.enqueue_pcm(indata.tobytes())
+                    except Exception:
+                        pass
+                if self._wake_enabled and not self._awake and self._wake_detector is not None:
+                    try:
+                        self._wake_detector.feed(indata)
+                    except Exception:
+                        pass
+            try:
+                _dev = audio_devices.resolve(get_input_device(), "input")
+                with sd.InputStream(
+                    samplerate=SEND_SAMPLE_RATE, channels=CHANNELS, dtype="int16",
+                    blocksize=CHUNK_SIZE, device=_dev, callback=_cb,
+                ):
+                    while not self._standby_stop.is_set():
+                        time.sleep(0.1)
+            except Exception as _se:
+                print(f"[StandbyWakeMic] {_se}")
+
+        self._standby_thread = threading.Thread(target=_standby_loop, daemon=True, name="JerryStandbyWake")
+        self._standby_thread.start()
+
+    def _stop_standby_wake_mic(self) -> None:
+        self._standby_stop.set()
+        t = self._standby_thread
+        if t is not None and t.is_alive():
+            t.join(timeout=1.0)
+        self._standby_thread = None
 
     # ── Wake word: state machine ─────────────────────────────────────────────
 
@@ -759,11 +917,13 @@ class JerryLive:
         """Called from the detector thread when 'Hey Jarvis' is heard."""
         self.wake(reason="wake word")
 
-    def wake(self, reason: str = "wake word") -> None:
+    def wake(self, reason: str = "wake word", show_window: bool = True) -> None:
+        self._last_user_speech = time.monotonic()   # start/refresh the auto-sleep clock
+        if show_window and hasattr(self.ui, "activate_window"):
+            self.ui.activate_window()
         if self._awake:
             return
         self._awake = True
-        self._last_user_speech = time.monotonic()   # start the auto-sleep clock now
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
         self.ui.write_log(f"SYS: Awake — {reason}.")
@@ -911,14 +1071,59 @@ class JerryLive:
         manual = self._dashboard.get_manual_url()
         return url, key, f"{url}/auto-login?key={key}", manual
 
+    def _refresh_ui_suggestions(self):
+        if self._intel is None or not hasattr(self.ui, "set_suggestions"):
+            return
+        try:
+            import psutil as _ps
+            snap = {
+                "cpu_percent": _ps.cpu_percent(interval=None),
+                "ram_percent": _ps.virtual_memory().percent,
+            }
+            sugs = self._intel.suggest_next_tasks(system_snapshot=snap, limit=3)
+            self.ui.set_suggestions([s.get("command", "") for s in sugs if s.get("command")])
+        except Exception:
+            pass
+
+    def _on_continuous_screen_toggle(self, enabled: bool) -> bool:
+        want = bool(enabled)
+        self._continuous_screen_allowed = want
+        save_continuous_screen_allowed(want)
+        if not want:
+            self._screen_watch_paused_reason = "master_permission_revoked"
+        else:
+            self._screen_watch_paused_reason = ""
+        return want
+
     def _on_text_command(self, text: str):
-        if not self._loop or not self.session:
+        if not self._loop:
             return
         # Respect wake-word sleep: a typed command must not be answered while
         # asleep either (the sleep gate is not just for the mic). Wake first with
         # "Hey Jarvis" or the WAKE NOW button.
         if self._wake_enabled and not self._awake:
             self.ui.write_log("SYS: I'm asleep — say 'Hey Jarvis' or tap WAKE NOW first.")
+            return
+
+        if text and not str(text).startswith("["):
+            try:
+                self._conv_archive.record_turn("user", text, source="text")
+            except Exception:
+                pass
+
+        if not self.session or get_offline_mode():
+            def _offline_run():
+                try:
+                    from core.offline_engine import handle_offline_command
+                    reply = handle_offline_command(text, self._action_registry)
+                    self.ui.write_log(f"{self._asst_name} (Offline): {reply}")
+                    try:
+                        self._conv_archive.record_turn("assistant", str(reply), source="offline")
+                    except Exception:
+                        pass
+                except Exception as exc:
+                    self.ui.write_log(f"ERR: Offline handler failed — {exc}")
+            threading.Thread(target=_offline_run, daemon=True).start()
             return
 
         payload_text = text
@@ -929,14 +1134,40 @@ class JerryLive:
                 self._active_tool_results = []
                 # Attach concise adaptive guidance only when memories, corrections, or override apply
                 if (turn.get("explicit_override") or turn.get("memories")
-                        or turn.get("corrections") or turn.get("reference_context", {}).get("is_followup")):
+                        or turn.get("corrections") or turn.get("reference_context", {}).get("is_followup")
+                        or float((turn.get("nuance") or {}).get("urgency", 0.0) or 0.0) >= 0.65):
                     payload_text = f"{text}\n\n{turn['prompt_addendum']}"
             except Exception:
                 pass
 
+        # Multi-file context & multimodal image attachment for user questions
+        parts_list: list = []
+        attached = list(getattr(self.ui, "current_files", None) or ([] if not self.ui.current_file else [self.ui.current_file]))
+        if attached and not text.startswith("[FILE_UPLOADED]"):
+            if len(attached) > 1:
+                payload_text += "\n\n[ATTACHED_FILES]: " + ", ".join(attached)
+            primary = Path(attached[-1])
+            ext = primary.suffix.lower()
+            mime_map = {
+                ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                ".webp": "image/webp", ".bmp": "image/bmp", ".gif": "image/gif",
+            }
+            if ext in mime_map and primary.is_file():
+                try:
+                    allow_img = True
+                    if self._intel is not None:
+                        allow_img, _ = self._intel.privacy.check_screen_capture_allowed("")
+                    if allow_img and primary.stat().st_size <= 4_000_000:
+                        parts_list.append(types.Part.from_bytes(data=primary.read_bytes(), mime_type=mime_map[ext]))
+                except Exception:
+                    pass
+
+        parts_list.insert(0, {"text": payload_text})
+        self._refresh_ui_suggestions()
+
         asyncio.run_coroutine_threadsafe(
             self.session.send_client_content(
-                turns={"role": "user", "parts": [{"text": payload_text}]},
+                turns={"role": "user", "parts": parts_list},
                 turn_complete=True
             ),
             self._loop
@@ -1128,9 +1359,43 @@ class JerryLive:
             ),
         })
 
-        parts = [time_ctx, identity_ctx]
+        voice_prof = get_active_voice_profile()
+        voice_name = voice_prof.get("live_voice") or get_voice()
+        if voice_name not in AVAILABLE_VOICES:
+            voice_name = get_voice()
+        voice_ctx = (
+            f"[VOICE PROFILE]\n"
+            f"Active profile: {voice_prof.get('name', 'Commander')} | "
+            f"Tone: {voice_prof.get('tone_style', 'balanced')} | "
+            f"Verbosity: {voice_prof.get('verbosity', 'concise')} | "
+            f"Rate: {voice_prof.get('speech_rate', 1.0)}x.\n"
+        )
+        tr_target = get_translation_target()
+        if tr_target:
+            voice_ctx += f"Active translation target preference: {tr_target}.\n"
+
+        parts = [time_ctx, identity_ctx, voice_ctx]
+        try:
+            _mem_lang = ""
+            _le = memory.get("identity", {}).get("language", {})
+            _mem_lang = (_le.get("value", "") if isinstance(_le, dict) else str(_le)).strip()
+            self._conv_archive.set_metadata(assistant_name=self._asst_name, language=_mem_lang or "English")
+        except Exception:
+            pass
+        _sw_state = "ENABLED (Master allowed — live screen frames stream continuously)" if self._continuous_screen_allowed else "DISABLED (ask Master or call set_screen_watch when explicitly permitted)"
+        parts.append(f"[CONTINUOUS SCREEN VISION STATUS]\nContinuous Screen Vision is {_sw_state}.\n\n")
         if mem_str:
             parts.append(mem_str)
+        if not self._resume_handle:
+            _cp_block = format_checkpoint_for_prompt(max_turns=6)
+            if _cp_block:
+                parts.append(_cp_block)
+            _arc_block = format_recent_conversations_context(
+                max_items=3,
+                exclude_conversation_id=self._conv_archive.conversation_id,
+            )
+            if _arc_block:
+                parts.append(_arc_block)
         if self._intel is not None:
             try:
                 _ai_block = self._intel.system_prompt_block()
@@ -1160,7 +1425,7 @@ class JerryLive:
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                        voice_name=get_voice()
+                        voice_name=voice_name
                     )
                 )
             ),
@@ -1270,146 +1535,252 @@ class JerryLive:
 
         loop   = asyncio.get_event_loop()
         result = "Done."
+        _t0    = time.perf_counter()
+
+        from core.error_guard import (
+            format_actionable_error, get_circuit_breaker, preflight_tool,
+        )
+        from core.tool_runtime import get_tool_runtime
+        _cb = get_circuit_breaker()
+        _rt = get_tool_runtime()
 
         try:
-            if name == "recall_memory":
-                # Combine legacy JSON recall + semantic vector recall from SQLite
-                _q = args.get("query", "")
-                result = search_memory(_q, limit=8)
-                if self._intel is not None:
+            if _cb.is_open(name):
+                result = (
+                    f"Tool '{name}' is temporarily paused by circuit breaker after repeated failures. "
+                    "Use another tool or try again shortly."
+                )
+            else:
+                if self._intel is not None and name not in ("save_memory", "recall_memory", "shutdown_jerry"):
                     try:
-                        _sem = self._intel.memory.retrieve(_q, limit=5)
-                        if _sem:
-                            _extra = "\n".join(
-                                f"- [{m['category']}] {m['content']} (score={m['score']:.2f})"
-                                for m in _sem
-                            )
-                            result = f"{result}\n\nSemantic matches:\n{_extra}" if result else _extra
+                        args = self._intel.param_learner.apply_defaults(name, args)
                     except Exception:
                         pass
 
-            elif name == "undo":
-                if str(args.get("action", "")).lower().strip() == "list":
-                    items = undo_stack.history()
-                    result = ("Things I can undo, most recent first:\n"
-                              + "\n".join(f"{i+1}. {t}" for i, t in enumerate(items))
-                              ) if items else "I have not changed anything I can undo yet."
-                else:
-                    result = await loop.run_in_executor(None, undo_stack.undo_last)
-
-            elif name == "screen_process":
-                import time as _t_mod
-                _now = _t_mod.monotonic()
-                _cooldown = 4.0  # seconds — covers echo window after speaking ends
-                if self._vision_busy or (_now - self._vision_last_time) < _cooldown:
-                    _wait = max(0, _cooldown - (_now - self._vision_last_time))
-                    print(f"[Vision] ⏳ Cooldown active ({_wait:.1f}s remaining) — ignoring duplicate call")
-                    result = "Vision is still processing the previous request. I will not call this again."
-                else:
-                    self._vision_busy      = True
-                    self._vision_last_time = _now
-                    angle     = args.get("angle", "screen").lower()
-                    user_text = args.get("text", "What do you see?")
-                    if angle == "camera":
-                        img_b, mime_t = await loop.run_in_executor(None, _capture_camera)
-                        self.ui.start_camera_stream()
-                        self._vision_cam_active = True
-                        print(f"[Vision] 📷 Camera: {len(img_b):,} bytes")
-                        _stall = "camera"
-                    else:
-                        img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
-                        print(f"[Vision] 🖥️  Screen: {len(img_b):,} bytes")
-                        _stall = "screen"
-                    self._pending_vision = (img_b, mime_t, user_text, angle)
-                    # The image is attached to this same exchange, so there is
-                    # nothing to stall for and nothing to announce. Asking for an
-                    # acknowledgement here is what produced two spoken answers —
-                    # the model filled that turn by answering the question from
-                    # imagination, then answered it again once it could see.
-                    result = (
-                        f"[VISION_ACTIVE] {_stall.capitalize()} captured and attached to this "
-                        f"same exchange. Do not acknowledge and do not answer yet — the image "
-                        f"is arriving with this result. Reply once, from what you actually see "
-                        f"in it."
-                    )
-
-            elif name == "close_camera":
-                self.ui.stop_camera_stream()
-                result = "Camera closed."
-
-            elif name == "system_status":
-                r = await loop.run_in_executor(None, get_system_status)
-                result = str(r)
-
-            elif name == "manage_monitor":
-                action = args.get("action", "").lower().strip()
-                topic  = args.get("topic", "").strip()
-                if action == "add" and topic:
-                    result = await asyncio.to_thread(add_monitor, topic)
-                elif action == "remove" and topic:
-                    result = await asyncio.to_thread(remove_monitor, topic)
-                elif action == "list":
-                    topics = await asyncio.to_thread(list_monitors)
-                    result = ("Monitoring: " + ", ".join(topics)) if topics else "No topics are being monitored."
-                else:
-                    result = "Specify action (add/remove/list) and a topic."
-
-            elif name == "shutdown_jerry":
-                self.ui.write_log("SYS: Shutdown requested.")
-                async def _do_shutdown():
-                    await self._save_session_summary()
-                    if self.session:
+                args, _preflight_err = preflight_tool(name, args)
+                if _preflight_err:
+                    result = _preflight_err
+                elif name == "recall_memory":
+                    # Combine legacy JSON recall + semantic vector recall from SQLite + conversation archive
+                    _q = args.get("query", "")
+                    result = search_memory(_q, limit=8)
+                    if self._intel is not None:
                         try:
-                            await self.session.send_client_content(
-                                turns={"role": "user", "parts": [{"text": "Say a brief natural goodbye to the user."}]},
-                                turn_complete=True,
-                            )
+                            _sem = self._intel.memory.retrieve(_q, limit=5)
+                            if _sem:
+                                _extra = "\n".join(
+                                    f"- [{m['category']}] {m['content']} (score={m['score']:.2f})"
+                                    for m in _sem
+                                )
+                                result = f"{result}\n\nSemantic matches:\n{_extra}" if result else _extra
                         except Exception:
                             pass
-                    await asyncio.sleep(1.5)
-                    import os as _os
-                    _os._exit(0)
-                asyncio.create_task(_do_shutdown())
+                    _conv_hits = await asyncio.to_thread(
+                        format_conversations_for_recall,
+                        _q,
+                        limit=3,
+                        exclude_conversation_id=self._conv_archive.conversation_id,
+                    )
+                    if _conv_hits and not _conv_hits.startswith("No saved"):
+                        result = f"{result}\n\n{_conv_hits}"
 
-            elif self._action_registry.has(name):
-                # file_processor: fall back to the currently-uploaded file when none is given
-                if name == "file_processor" and not args.get("file_path") and self.ui.current_file:
-                    args["file_path"] = self.ui.current_file
-                _ctx = {"player": self.ui, "speak": self.speak,
-                        "response": None, "session_memory": None}
-                r = await loop.run_in_executor(None, lambda: self._action_registry.run(name, args, _ctx))
-                result = r or "Done."
-                # web_search: mirror results to the on-screen content panel
-                if (name == "web_search" and r
-                        and not r.startswith("No results")
-                        and not r.startswith("Search failed")):
-                    _mode  = args.get("mode", "search")
-                    _query = args.get("query") or ", ".join(args.get("items", []))
-                    _label = f"{_mode.upper()} — {_query[:38]}" if _query else _mode.upper()
-                    self.ui.show_content(_label, r)
+                elif name == "recall_conversations":
+                    _q = str(args.get("query", "") or "").strip()
+                    try:
+                        _lim = max(1, min(12, int(args.get("limit") or 4)))
+                    except (TypeError, ValueError):
+                        _lim = 4
+                    result = await asyncio.to_thread(
+                        format_conversations_for_recall,
+                        _q,
+                        limit=_lim,
+                        exclude_conversation_id=self._conv_archive.conversation_id,
+                    )
+                    if result and not result.startswith("No saved") and hasattr(self.ui, "show_content"):
+                        self.ui.show_content("CONVERSATION HISTORY", result)
 
-            else:
-                if self._plugin_registry.has(name):
-                    r = await loop.run_in_executor(
+                elif name == "set_screen_watch":
+                    want = bool(args.get("enabled", False))
+                    self._on_continuous_screen_toggle(want)
+                    if hasattr(self.ui, "refresh_screen_watch_ui"):
+                        self.ui.refresh_screen_watch_ui()
+                    self.ui.write_log(
+                        "SYS: Continuous screen vision ALLOWED by Master (live stream active)."
+                        if want else "SYS: Continuous screen vision STOPPED by Master."
+                    )
+                    result = (
+                        "Continuous screen vision is now ENABLED. Live screen frames are streaming now (sensitive windows auto-shielded)."
+                        if want else "Continuous screen vision is now DISABLED."
+                    )
+
+                elif name == "undo":
+                    if str(args.get("action", "")).lower().strip() == "list":
+                        items = undo_stack.history()
+                        result = ("Things I can undo, most recent first:\n"
+                                  + "\n".join(f"{i+1}. {t}" for i, t in enumerate(items))
+                                  ) if items else "I have not changed anything I can undo yet."
+                    else:
+                        result = await loop.run_in_executor(None, undo_stack.undo_last)
+
+                elif name == "screen_process":
+                    import time as _t_mod
+                    _now = _t_mod.monotonic()
+                    _cooldown = 4.0  # seconds — covers echo window after speaking ends
+                    angle = args.get("angle", "screen").lower()
+                    user_text = args.get("text", "What do you see?")
+
+                    # Privacy shield: block cloud capture during private mode, disabled cloud vision,
+                    # or sensitive windows (password managers, incognito, banking)
+                    _priv_ok, _priv_reason = (True, "ok")
+                    if self._intel is not None:
+                        _active_title = ""
+                        if angle != "camera":
+                            try:
+                                from core.desktop_lifecycle import get_foreground_window_info
+                                _fg = get_foreground_window_info()
+                                _active_title = str((_fg or {}).get("title") or "")
+                            except Exception:
+                                pass
+                        _priv_ok, _priv_reason = self._intel.privacy.check_screen_capture_allowed(
+                            active_window_title=_active_title
+                        )
+
+                    if not _priv_ok:
+                        if _priv_reason == "cloud_vision_disabled" and angle != "camera":
+                            img_b, _mime_t = await loop.run_in_executor(None, _capture_screen)
+                            from core.local_vision import analyze_image_local
+                            loc = await loop.run_in_executor(None, lambda: analyze_image_local(img_b))
+                            pat = loc.get("patterns") or {}
+                            fac = loc.get("faces") or {}
+                            qr = loc.get("qr_codes") or []
+                            result = (
+                                f"[LOCAL VISION ONLY] {pat.get('width', '?')}x{pat.get('height', '?')} "
+                                f"{pat.get('theme', 'unknown')} theme screen, {pat.get('region_count', 0)} UI/text regions, "
+                                f"error_banner={pat.get('possible_error_banner', False)}, "
+                                f"faces={fac.get('face_count', 0)}, qr_codes={len(qr)}."
+                            )
+                        else:
+                            result = f"[PRIVACY SHIELD] Capture blocked ({_priv_reason}). Ask to disable Private Mode / Window Shield if intended."
+                    elif self._vision_busy or (_now - self._vision_last_time) < _cooldown:
+                        _wait = max(0, _cooldown - (_now - self._vision_last_time))
+                        print(f"[Vision] ⏳ Cooldown active ({_wait:.1f}s remaining) — ignoring duplicate call")
+                        result = "Vision is still processing the previous request. I will not call this again."
+                    else:
+                        self._vision_busy      = True
+                        self._vision_last_time = _now
+                        if angle == "camera":
+                            img_b, mime_t = await loop.run_in_executor(None, _capture_camera)
+                            self.ui.start_camera_stream()
+                            self._vision_cam_active = True
+                            print(f"[Vision] 📷 Camera: {len(img_b):,} bytes")
+                            _stall = "camera"
+                        else:
+                            img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
+                            print(f"[Vision] 🖥️  Screen: {len(img_b):,} bytes")
+                            _stall = "screen"
+                        self._pending_vision = (img_b, mime_t, user_text, angle)
+                        result = (
+                            f"[VISION_ACTIVE] {_stall.capitalize()} captured and attached to this "
+                            f"same exchange. Do not acknowledge and do not answer yet — the image "
+                            f"is arriving with this result. Reply once, from what you actually see "
+                            f"in it."
+                        )
+
+                elif name == "close_camera":
+                    self.ui.stop_camera_stream()
+                    result = "Camera closed."
+
+                elif name == "system_status":
+                    r, _ms, _hit = await loop.run_in_executor(
+                        None, lambda: _rt.run_timed("system_status", args, get_system_status)
+                    )
+                    result = str(r)
+
+                elif name == "manage_monitor":
+                    action = args.get("action", "").lower().strip()
+                    topic  = args.get("topic", "").strip()
+                    if action == "add" and topic:
+                        result = await asyncio.to_thread(add_monitor, topic)
+                    elif action == "remove" and topic:
+                        result = await asyncio.to_thread(remove_monitor, topic)
+                    elif action == "list":
+                        topics = await asyncio.to_thread(list_monitors)
+                        result = ("Monitoring: " + ", ".join(topics)) if topics else "No topics are being monitored."
+                    else:
+                        result = "Specify action (add/remove/list) and a topic."
+
+                elif name == "shutdown_jerry":
+                    self.ui.write_log("SYS: Shutdown requested.")
+                    async def _do_shutdown():
+                        await self._save_session_summary()
+                        if self.session:
+                            try:
+                                await self.session.send_client_content(
+                                    turns={"role": "user", "parts": [{"text": "Say a brief natural goodbye to the user."}]},
+                                    turn_complete=True,
+                                )
+                            except Exception:
+                                pass
+                        await asyncio.sleep(1.5)
+                        import os as _os
+                        _os._exit(0)
+                    asyncio.create_task(_do_shutdown())
+
+                elif self._action_registry.has(name):
+                    # file_processor: fall back to the currently-uploaded file when none is given
+                    if name == "file_processor" and not args.get("file_path") and self.ui.current_file:
+                        args["file_path"] = self.ui.current_file
+                    _ctx = {"player": self.ui, "speak": self.speak,
+                            "response": None, "session_memory": None}
+                    r, _ms, _hit = await loop.run_in_executor(
                         None,
-                        lambda: self._plugin_registry.run(name, args, player=self.ui, session_memory=None)
+                        lambda: _rt.run_timed(name, args, lambda: self._action_registry.run(name, args, _ctx)),
                     )
                     result = r or "Done."
+                    # web_search: mirror results to the on-screen content panel
+                    if (name == "web_search" and r
+                            and not r.startswith("No results")
+                            and not r.startswith("Search failed")):
+                        _mode  = args.get("mode", "search")
+                        _query = args.get("query") or ", ".join(args.get("items", []))
+                        _label = f"{_mode.upper()} — {_query[:38]}" if _query else _mode.upper()
+                        self.ui.show_content(_label, r)
+
                 else:
-                    result = f"Unknown tool: {name}"
+                    if self._plugin_registry.has(name):
+                        r, _ms, _hit = await loop.run_in_executor(
+                            None,
+                            lambda: _rt.run_timed(name, args, lambda: self._plugin_registry.run(name, args, player=self.ui, session_memory=None)),
+                        )
+                        result = r or "Done."
+                    else:
+                        result = f"Unknown tool: {name}"
+
+                if str(result).lower().startswith(("tool '", "failed:", "error:")):
+                    _cb.record_failure(name, str(result))
+                else:
+                    _cb.record_success(name)
 
         except Exception as e:
-            result = f"Tool '{name}' failed: {e}"
+            _cb.record_failure(name, str(e))
+            result = format_actionable_error(name, e)
             traceback.print_exc()
             self.speak_error(name, e)
 
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
 
-        print(f"[JERRY] 📤 {name} → {str(result)[:80]}")
-        if self._intel is not None and name not in ("save_memory", "recall_memory", "shutdown_jerry"):
+        _elapsed_ms = (time.perf_counter() - _t0) * 1000.0
+        print(f"[JERRY] 📤 {name} ({_elapsed_ms:.0f}ms) → {str(result)[:80]}")
+        try:
+            await asyncio.to_thread(self._conv_archive.record_tool_use, name)
+        except Exception:
+            pass
+        if self._intel is not None and name not in ("save_memory", "recall_memory", "recall_conversations", "set_screen_watch", "shutdown_jerry"):
             try:
-                _ver = self._intel.record_tool_outcome(name, str(result))
+                _ver = self._intel.record_tool_outcome(
+                    name, str(result), params=args, latency_ms=_elapsed_ms
+                )
                 self._active_tool_results.append(_ver)
             except Exception:
                 pass
@@ -1432,40 +1803,101 @@ class JerryLive:
     async def _send_realtime(self):
         while True:
             msg = await self.out_queue.get()
-            # Gemini 3.x Live rejects the old realtime_input.media_chunks field
-            # (what `media=...` maps to) and closes the socket with a 1007. Send
-            # mic / phone PCM through the new `audio` field instead. Queue items
-            # are {"data": <bytes>, "mime_type": <str>} from _listen_audio and
-            # the phone relay.
-            await self.session.send_realtime_input(
-                audio=types.Blob(
-                    data=msg["data"],
-                    mime_type=msg.get("mime_type", "audio/pcm"),
+            kind = msg.get("kind", "audio")
+            if kind == "video":
+                await self.session.send_realtime_input(
+                    video=types.Blob(
+                        data=msg["data"],
+                        mime_type=msg.get("mime_type", "image/jpeg"),
+                    )
                 )
+            else:
+                # Gemini 3.x Live rejects the old realtime_input.media_chunks field
+                # (what `media=...` maps to) and closes the socket with a 1007. Send
+                # mic / phone PCM through the new `audio` field instead.
+                await self.session.send_realtime_input(
+                    audio=types.Blob(
+                        data=msg["data"],
+                        mime_type=msg.get("mime_type", "audio/pcm"),
+                    )
+                )
+
+    async def _run_continuous_screen_watch(self) -> None:
+        """Background stream: continuously sends changed screen frames when Master allows it."""
+        last_sig: bytes | None = None
+        last_sent_ts = 0.0
+        last_block_log = ""
+        while True:
+            await asyncio.sleep(3.0)
+            if not self.session or self._vision_busy:
+                continue
+            allowed = bool(self._continuous_screen_allowed)
+            if not allowed:
+                last_sig = None
+                last_block_log = ""
+                continue
+
+            fg_title = ""
+            try:
+                from core.desktop_lifecycle import get_foreground_window_info
+                fg = await asyncio.to_thread(get_foreground_window_info)
+                fg_title = str((fg or {}).get("title") or "")
+            except Exception:
+                fg_title = ""
+
+            priv_mgr = getattr(self._intel, "privacy", None)
+            ok, reason = can_capture_continuous_screen(
+                master_allowed=allowed,
+                muted=bool(self.ui.muted),
+                awake=bool(self._awake),
+                active_window_title=fg_title,
+                privacy_mgr=priv_mgr,
             )
+            self._screen_watch_paused_reason = "" if ok else reason
+            if not ok:
+                if reason == "sensitive_window_shield_triggered" and last_block_log != reason:
+                    last_block_log = reason
+                    self.ui.write_log("SYS: Screen vision paused automatically on sensitive window.")
+                continue
+            last_block_log = ""
+
+            if self.out_queue and self.out_queue.qsize() >= 120:
+                continue
+
+            try:
+                loop = asyncio.get_event_loop()
+                img_b, mime_t = await loop.run_in_executor(None, _capture_screen)
+                if not img_b:
+                    continue
+                sig = compute_frame_signature(img_b)
+                now = time.monotonic()
+                if not frames_differ(last_sig, sig) and (now - last_sent_ts) < 15.0:
+                    continue
+                last_sig = sig
+                last_sent_ts = now
+                if self.out_queue:
+                    try:
+                        self.out_queue.put_nowait({
+                            "kind": "video",
+                            "data": img_b,
+                            "mime_type": mime_t or "image/jpeg",
+                        })
+                    except asyncio.QueueFull:
+                        pass
+            except Exception as _sw_e:
+                print(f"[ScreenWatch] ⚠️ Frame skipped: {_sw_e}")
 
     async def _listen_audio(self):
         print("[JERRY] 🎤 Mic started")
         loop = asyncio.get_event_loop()
 
         def callback(indata, frames, time_info, status):
-            # ── Wake-word gate ───────────────────────────────────────────────
-            # While asleep, the mic audio NEVER goes to Gemini (nothing is
-            # streamed, so JERRY can't respond to speech not addressed to it and
-            # nothing leaves the machine). Frames are instead handed to the local
-            # detector, which runs its model in ITS OWN thread — the cost here is
-            # only a queue push, so the audio path is never slowed. When wake word
-            # is off (default) or we're awake, this is a single boolean check.
-            if self._wake_enabled and not self._awake:
-                det = self._wake_detector
-                if det is not None:
-                    det.feed(indata)
-                return
             with self._speaking_lock:
                 jerry_speaking = self._is_speaking
 
             # ── Custom Local Wake Engine (single audio owner, non-blocking) ──
-            # Never runs when muted or while JERRY is speaking.
+            # Runs even if wake_word_enabled sleep gate is active, so 'Hey Jerry' / 'Open Jerry'
+            # can wake & bring up JERRY's window cleanly!
             if not self.ui.muted and not jerry_speaking:
                 _cwe = getattr(getattr(self.ui, "_win", None), "_wake_engine", None)
                 if _cwe is not None and _cwe._enabled and not _cwe._paused:
@@ -1473,6 +1905,13 @@ class JerryLive:
                         _cwe.enqueue_pcm(indata.tobytes())
                     except Exception:
                         pass
+
+            # ── Wake-word gate ───────────────────────────────────────────────
+            if self._wake_enabled and not self._awake:
+                det = self._wake_detector
+                if det is not None:
+                    det.feed(indata)
+                return
 
             # ── Barge-in ─────────────────────────────────────────────────────
             # While JERRY talks the mic is not streamed, but it is still worth
@@ -1528,7 +1967,11 @@ class JerryLive:
                 # the user's actual voice while listening. Purely cosmetic — any
                 # failure here must never disturb the mic.
                 try:
-                    self.ui.set_audio_level(_pcm_level(indata))
+                    lvl = _pcm_level(indata)
+                    self.ui.set_audio_level(lvl)
+                    _win = getattr(self.ui, "_win", None)
+                    if _win is not None and hasattr(_win, "push_wake_meter_level"):
+                        _win.push_wake_meter_level(lvl)
                 except Exception:
                     pass
 
@@ -1694,14 +2137,38 @@ class JerryLive:
 
                             full_in = " ".join(in_buf).strip()
                             if full_in:
+                                _low_in = re.sub(r"[^\w\s]", " ", full_in.casefold())
+                                _aname = (self._asst_name or "jerry").strip().casefold()
+                                _wake_phrases = [
+                                    f"open {_aname}", f"show {_aname}", f"hey {_aname}",
+                                    f"wake up {_aname}", "open jerry", "show jerry",
+                                ]
+                                _cwe = getattr(getattr(self.ui, "_win", None), "_wake_engine", None)
+                                if _cwe is not None and _cwe._enabled:
+                                    for _ap in _cwe.all_active_phrases():
+                                        _np = re.sub(r"[^\w\s]", " ", _ap.casefold()).strip()
+                                        if _np and _np not in _wake_phrases:
+                                            _wake_phrases.append(_np)
+                                if any(p in _low_in for p in _wake_phrases) and hasattr(self.ui, "activate_window"):
+                                    self.ui.activate_window()
                                 self._last_out_logged = ""   # new exchange
                                 self.ui.write_log(f"You: {full_in}")
                                 self._session_log.append(f"User: {full_in}")
+                                try:
+                                    await asyncio.to_thread(self._conv_archive.record_turn, "user", full_in, source="voice")
+                                except Exception:
+                                    pass
                                 if self._intel is not None:
                                     try:
                                         _t = self._intel.prepare_turn(full_in)
                                         self._active_interaction_id = _t.get("interaction_id", "")
                                         self._active_tool_results = []
+                                        from core.audio_features import detect_voice_emotion
+                                        _emo = detect_voice_emotion(text=full_in).get("emotion", "calm")
+                                        _hud = getattr(getattr(self.ui, "_win", None), "hud", None)
+                                        _av = getattr(_hud, "_avatar", None)
+                                        if _av is not None and hasattr(_av, "set_emotion"):
+                                            _av.set_emotion(_emo)
                                     except Exception:
                                         pass
                                 if self._dashboard:
@@ -1721,8 +2188,22 @@ class JerryLive:
                                     full_out = ""
                             if full_out:
                                 self._last_out_logged = full_out
+                                try:
+                                    _ai = getattr(getattr(self.ui, "_win", None), "_audio_intel", None)
+                                    if _ai is not None:
+                                        _ai.update_assistant_output_text(full_out)
+                                except Exception:
+                                    pass
                                 self.ui.write_log(f"{self._asst_name}: {full_out}")
                                 self._session_log.append(f"{self._asst_name}: {full_out}")
+                                try:
+                                    await asyncio.to_thread(self._conv_archive.record_turn, "assistant", full_out, source="voice")
+                                except Exception:
+                                    pass
+                                try:
+                                    save_session_checkpoint(self._session_log[-10:], reason="turn")
+                                except Exception:
+                                    pass
                                 if self._intel is not None:
                                     try:
                                         self._intel.record_response(
@@ -1751,11 +2232,26 @@ class JerryLive:
                                 asyncio.create_task(_cam_close())
 
                     if response.tool_call:
-                        fn_responses = []
-                        for fc in response.tool_call.function_calls:
+                        from core.tool_runtime import ToolRuntime
+                        calls = list(response.tool_call.function_calls)
+                        for fc in calls:
                             print(f"[JERRY] 📞 {fc.name}")
-                            fr = await self._execute_tool(fc)
-                            fn_responses.append(fr)
+                        if len(calls) > 1 and all(ToolRuntime.is_parallel_safe(fc.name) for fc in calls):
+                            fn_responses = list(await asyncio.gather(*(self._execute_tool(fc) for fc in calls)))
+                        else:
+                            fn_responses = []
+                            i = 0
+                            while i < len(calls):
+                                if ToolRuntime.is_parallel_safe(calls[i].name):
+                                    j = i + 1
+                                    while j < len(calls) and ToolRuntime.is_parallel_safe(calls[j].name):
+                                        j += 1
+                                    if j - i > 1:
+                                        fn_responses.extend(await asyncio.gather(*(self._execute_tool(fc) for fc in calls[i:j])))
+                                        i = j
+                                        continue
+                                fn_responses.append(await self._execute_tool(calls[i]))
+                                i += 1
                         await self.session.send_tool_response(
                             function_responses=fn_responses
                         )
@@ -1939,17 +2435,32 @@ class JerryLive:
                        if lang else "")
         name_clause = f" Address the user as {name}." if name else ""
 
-        # Inject last session context if available — pop removes it so it's never repeated
+        # Inject last session context if available, falling back to the timestamped JSON archive
         last = await asyncio.to_thread(pop_last_session)
+        prev_rec = None
+        if not last:
+            prev_rec = await asyncio.to_thread(
+                get_latest_previous_conversation,
+                exclude_conversation_id=self._conv_archive.conversation_id,
+                only_unreminded=True,
+            )
+            if prev_rec:
+                last = {
+                    "date": prev_rec.get("date", ""),
+                    "time": prev_rec.get("time", ""),
+                    "summary": prev_rec.get("summary", ""),
+                }
+                await asyncio.to_thread(mark_conversation_reminded, prev_rec.get("conversation_id", ""))
         session_clause = ""
-        if last:
+        if last and last.get("summary"):
             try:
                 _delta = (datetime.now() - datetime.strptime(last["date"], "%Y-%m-%d")).days
                 _when  = "earlier today" if _delta == 0 else ("yesterday" if _delta == 1 else f"{_delta} days ago")
             except Exception:
                 _when = "last time"
+            _t_part = f" around {str(last.get('time', ''))[:5]}" if last.get("time") else ""
             session_clause = (
-                f" Also briefly and naturally mention that {_when}: {last['summary']}"
+                f" Also briefly and naturally remind the Master that {_when}{_t_part}: {last['summary']}"
             )
 
         p1 = (
@@ -2063,8 +2574,67 @@ class JerryLive:
             )
             if summary:
                 save_session_summary(summary, lang)
+                await asyncio.to_thread(self._conv_archive.set_summary, summary, language=lang)
+            if self._intel is not None:
+                self._intel.memory.save_session_thread()
         except Exception as e:
             print(f"[Memory] ⚠️ Session summary failed: {e}")
+
+    async def _run_reminders_and_tuning(self) -> None:
+        """Evaluate contextual reminders and automated performance tuning."""
+        from core.contextual_reminders import ContextualReminderEngine
+        from core.perf_tuner import get_perf_tuner
+        from memory.config_manager import get_auto_perf_tuning
+        eng = ContextualReminderEngine()
+        last_tune = 0.0
+        while True:
+            await asyncio.sleep(25)
+            now = time.monotonic()
+            # 1. Contextual reminders (time, app focus, idle, metric threshold)
+            try:
+                import psutil as _ps
+                active_app = ""
+                try:
+                    from core.desktop_lifecycle import get_foreground_window_info
+                    active_app = str((get_foreground_window_info() or {}).get("process") or "")
+                except Exception:
+                    pass
+                idle_sec = max(0.0, now - float(self._last_user_speech or now))
+                metrics = {
+                    "cpu_percent": float(_ps.cpu_percent(interval=None)),
+                    "ram_percent": float(_ps.virtual_memory().percent),
+                }
+                due = await asyncio.to_thread(
+                    eng.evaluate_due, active_app=active_app, idle_seconds=idle_sec, metrics=metrics
+                )
+                for rem in due:
+                    msg = f"[CONTEXTUAL REMINDER] {rem.get('message', '')}"
+                    self.ui.write_log(f"REMINDER: {rem.get('message', '')}")
+                    if self.session and self._awake:
+                        with self._speaking_lock:
+                            speaking = self._is_speaking
+                        if not speaking:
+                            try:
+                                await self.session.send_client_content(
+                                    turns={"role": "user", "parts": [{"text": f"Announce this reminder naturally: {rem.get('message', '')}"}]},
+                                    turn_complete=True,
+                                )
+                            except Exception:
+                                pass
+            except Exception as _re:
+                print(f"[Reminders] ⚠️ {_re}")
+
+            # 2. Automated performance tuning + predictive task refresh (every 60s)
+            if (now - last_tune) >= 60.0:
+                last_tune = now
+                try:
+                    if get_auto_perf_tuning():
+                        rep = await asyncio.to_thread(get_perf_tuner().apply_runtime_tuning)
+                        if hasattr(self.ui, "set_hud_interval"):
+                            self.ui.set_hud_interval(int(rep.get("hud_interval_ms", 16)))
+                    self._refresh_ui_suggestions()
+                except Exception:
+                    pass
 
     # ── System monitor ──────────────────────────────────────────────────────────
 
@@ -2260,6 +2830,7 @@ class JerryLive:
 
         while True:
             try:
+                self._stop_standby_wake_mic()
                 print("[JERRY] Connecting...")
                 self.ui.set_state("THINKING")
                 _resumed_with = self._resume_handle is not None
@@ -2322,15 +2893,19 @@ class JerryLive:
                     tg.create_task(self._run_background_monitor())
                     tg.create_task(self._run_proactive_mode())
                     tg.create_task(self._run_sleep_watch())
+                    tg.create_task(self._run_reminders_and_tuning())
+                    tg.create_task(self._run_continuous_screen_watch())
                     if self._dashboard:
                         tg.create_task(self._relay_phone_audio())
 
                     # Morning briefing — fires once per process launch (if enabled).
                     # Skipped in wake-word mode: it comes up asleep, and a briefing
                     # would mean talking while "asleep".
-                    if not self._briefing_sent and get_brief_enabled() and self._awake:
-                        self._briefing_sent = True
-                        tg.create_task(self._send_startup_briefing())
+                    # Skip intrusive audio morning briefing when launched quietly in tray (--background)
+                    if getattr(getattr(self.ui, "_win", None), "isVisible", lambda: True)():
+                        if not self._briefing_sent and get_brief_enabled() and self._awake:
+                            self._briefing_sent = True
+                            tg.create_task(self._send_startup_briefing())
 
             except KeyboardInterrupt:
                 raise
@@ -2365,8 +2940,10 @@ class JerryLive:
                     or "INVALID_ARGUMENT" in str(e)
                     or "NOT_FOUND" in str(e)
                 ):
-                    print("[JERRY] 🔗 Resumption handle rejected — starting a fresh session")
-                    self.ui.write_log("SYS: Could not restore the conversation — starting fresh.")
+                    print("[JERRY] 🔗 Resumption handle rejected — restoring from local session checkpoint")
+                    if self._session_log:
+                        save_session_checkpoint(self._session_log[-10:], reason="resumption_rejected")
+                    self.ui.write_log("SYS: Live handle expired — continuing smoothly from local context checkpoint.")
                     self._resume_handle = None
                     self._conn_backoff = 0
                     continue
@@ -2405,16 +2982,32 @@ class JerryLive:
                     )
                     continue
 
-                # Invalid API key — stop hammering the API, prompt re-configuration
-                if "API key not valid" in err_str or "1007" in err_str:
-                    self.ui.write_log("ERR: API key invalid — please re-enter your key.")
+                # Invalid API key — only prompt re-configuration on explicit key rejection
+                if _is_auth_key_error(err_str):
+                    self.ui.write_log("ERR: API key rejected — please verify or update your key.")
                     self.ui.set_state("SLEEPING")
                     self.ui.prompt_reconfig()
                     while not self.ui._win._ready:
                         await asyncio.sleep(1)
                     print("[JERRY] New API key saved — reconnecting...")
-                    _conn_backoff = 3
+                    self._conn_backoff = 3
                     continue
+
+                # WebSocket 1007 / protocol argument mismatch (NOT an invalid API key):
+                # step down preview flags or resumption handle gracefully.
+                if "1007" in err_str:
+                    if self._tuned_live:
+                        self._tuned_live = False
+                        self._conn_backoff = 1
+                        continue
+                    if self._enhanced_live:
+                        self._enhanced_live = False
+                        self._conn_backoff = 1
+                        continue
+                    if self._resume_handle is not None:
+                        self._resume_handle = None
+                        self._conn_backoff = 1
+                        continue
 
                 # Network / timeout errors — log clearly and back off
                 is_net_err = any(k in err_str for k in (
@@ -2435,6 +3028,7 @@ class JerryLive:
                 # Only save if there was a real conversation (≥3 turns)
                 if len(self._session_log) >= 3:
                     asyncio.create_task(self._save_session_summary())
+                self._start_standby_wake_mic()
 
             self.set_speaking(False)
             self.ui.set_state("SLEEPING")
@@ -2447,6 +3041,26 @@ class JerryLive:
             await asyncio.sleep(delay)
 
 def main():
+    # Ensure windowless launches (PyInstaller console=False or pythonw.exe) always have
+    # writable stdout/stderr streams so print() or libraries never fail on NoneType.
+    if sys.stdout is None or sys.stderr is None:
+        try:
+            from core.security import user_data_dir
+            log_dir = user_data_dir() / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_f = open(log_dir / "runtime.log", "a", encoding="utf-8", buffering=1)
+            if sys.stdout is None:
+                sys.stdout = log_f
+            if sys.stderr is None:
+                sys.stderr = log_f
+        except Exception:
+            import os as _os
+            devnull = open(_os.devnull, "w", encoding="utf-8")
+            if sys.stdout is None:
+                sys.stdout = devnull
+            if sys.stderr is None:
+                sys.stderr = devnull
+
     from PyQt6.QtWidgets import QApplication
     from core.desktop_lifecycle import SingleInstanceGuard, parse_launch_args
 
@@ -2475,6 +3089,8 @@ def main():
             asyncio.run(jerry.run())
         except KeyboardInterrupt:
             print("\n🔴 Shutting down...")
+        except Exception:
+            traceback.print_exc()
 
     threading.Thread(target=runner, daemon=True).start()
     try:

@@ -16,8 +16,11 @@ import time
 from typing import Any
 
 
+from core.security import detect_secret as _sec_detect, is_sensitive_window_title, redact_secrets as _sec_redact
+
+
 _SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("api_key", re.compile(r"\b(?:AIza[0-9A-Za-z\-_]{20,}|sk-[0-9A-Za-z\-_]{20,}|ghp_[0-9A-Za-z]{20,}|AKIA[0-9A-Z]{16})\b")),
+    ("api_key", re.compile(r"\b(?:AIza[0-9A-Za-z\-_]{20,}|AQ\.[0-9A-Za-z\-_\.]{20,}|sk-[0-9A-Za-z\-_]{20,}|ghp_[0-9A-Za-z]{20,}|AKIA[0-9A-Z]{16})\b")),
     ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----", re.I)),
     ("password_kv", re.compile(r"(?i)\b(?:password|passwd|pwd|passcode|pin\s*code)\s*(?:is|=|:)\s*['\"]?[^\s'\"]{3,}")),
     ("otp_kv", re.compile(r"(?i)\b(?:otp|one[\s\-]?time\s+password|verification\s+code|2fa\s+code)\s*(?:is|=|:)?\s*\d{4,8}\b")),
@@ -45,12 +48,20 @@ class PrivacyManager:
         self._learning_enabled: bool = True
         self._long_term_enabled: bool = True
         self._cloud_learning_enabled: bool = False
+        self._allow_cloud_vision: bool = True
+        self._allow_clipboard_monitor: bool = True
+        self._redact_pii: bool = True
+        self._sensitive_window_shield: bool = True
         self._retention_days: int = 365
         if self._db is not None:
             self._private_mode = bool(self._db.get_setting("private_mode", False))
             self._learning_enabled = bool(self._db.get_setting("learning_enabled", True))
             self._long_term_enabled = bool(self._db.get_setting("long_term_memory_enabled", True))
             self._cloud_learning_enabled = bool(self._db.get_setting("cloud_learning_enabled", False))
+            self._allow_cloud_vision = bool(self._db.get_setting("allow_cloud_vision", True))
+            self._allow_clipboard_monitor = bool(self._db.get_setting("allow_clipboard_monitor", True))
+            self._redact_pii = bool(self._db.get_setting("redact_pii", True))
+            self._sensitive_window_shield = bool(self._db.get_setting("sensitive_window_shield", True))
             self._retention_days = int(self._db.get_setting("retention_days", 365))
 
     @property
@@ -93,6 +104,51 @@ class PrivacyManager:
         if self._db is not None:
             self._db.set_setting("cloud_learning_enabled", self._cloud_learning_enabled)
 
+    @property
+    def allow_cloud_vision(self) -> bool:
+        return self._allow_cloud_vision and not self._private_mode
+
+    @property
+    def allow_clipboard_monitor(self) -> bool:
+        return self._allow_clipboard_monitor and not self._private_mode
+
+    @property
+    def redact_pii(self) -> bool:
+        return self._redact_pii
+
+    @property
+    def sensitive_window_shield(self) -> bool:
+        return self._sensitive_window_shield
+
+    def set_allow_cloud_vision(self, enabled: bool) -> None:
+        self._allow_cloud_vision = bool(enabled)
+        if self._db is not None:
+            self._db.set_setting("allow_cloud_vision", self._allow_cloud_vision)
+
+    def set_allow_clipboard_monitor(self, enabled: bool) -> None:
+        self._allow_clipboard_monitor = bool(enabled)
+        if self._db is not None:
+            self._db.set_setting("allow_clipboard_monitor", self._allow_clipboard_monitor)
+
+    def set_redact_pii(self, enabled: bool) -> None:
+        self._redact_pii = bool(enabled)
+        if self._db is not None:
+            self._db.set_setting("redact_pii", self._redact_pii)
+
+    def set_sensitive_window_shield(self, enabled: bool) -> None:
+        self._sensitive_window_shield = bool(enabled)
+        if self._db is not None:
+            self._db.set_setting("sensitive_window_shield", self._sensitive_window_shield)
+
+    def check_screen_capture_allowed(self, active_window_title: str = "") -> tuple[bool, str]:
+        if self._private_mode:
+            return False, "private_mode_active"
+        if not self._allow_cloud_vision:
+            return False, "cloud_vision_disabled"
+        if self._sensitive_window_shield and active_window_title and is_sensitive_window_title(active_window_title):
+            return False, "sensitive_window_shield_triggered"
+        return True, "ok"
+
     def set_retention_days(self, days: int) -> None:
         self._retention_days = max(1, min(3650, int(days)))
         if self._db is not None:
@@ -105,15 +161,15 @@ class PrivacyManager:
         for kind, pat in _SECRET_PATTERNS:
             if pat.search(s):
                 return kind
-        return None
+        return _sec_detect(s)
 
     @classmethod
-    def redact_secrets(cls, text: str) -> str:
-        """Replace detected secrets/OTPs/tokens/card numbers with safe markers."""
+    def redact_secrets(cls, text: str, include_pii: bool = False) -> str:
+        """Replace detected secrets/OTPs/tokens/card numbers (and optional PII) with safe markers."""
         out = str(text or "")
         for kind, pat in _SECRET_PATTERNS:
             out = pat.sub(f"[REDACTED:{kind.upper()}]", out)
-        return out
+        return _sec_redact(out, include_pii=include_pii)
 
     @staticmethod
     def sanitize_untrusted(text: str) -> str:
@@ -162,5 +218,31 @@ class PrivacyManager:
             "learning_enabled": self._learning_enabled,
             "long_term_memory_enabled": self._long_term_enabled,
             "cloud_learning_enabled": self._cloud_learning_enabled,
+            "allow_cloud_vision": self._allow_cloud_vision,
+            "allow_clipboard_monitor": self._allow_clipboard_monitor,
+            "allow_meet_storage": self.get_flag("allow_meet_storage", False),
+            "allow_cloud_sync": self.get_flag("allow_cloud_sync", False),
+            "allow_taskbar_mouse_control": self.get_flag("allow_taskbar_mouse_control", True),
+            "redact_pii": self._redact_pii,
+            "sensitive_window_shield": self._sensitive_window_shield,
             "retention_days": self._retention_days,
         }
+
+    def get_flag(self, key: str, default: bool = False) -> bool:
+        if self._db is None:
+            return default
+        return bool(self._db.get_setting(key, default))
+
+    def set_flag(self, key: str, enabled: bool) -> None:
+        if self._db is not None:
+            self._db.set_setting(key, bool(enabled))
+
+    def privacy_audit(self) -> dict[str, Any]:
+        """Return a structured privacy audit summary (#52)."""
+        st = self.status_dict()
+        counts: dict[str, int] = {}
+        if self._db is not None:
+            for tbl in ("memories", "interactions", "episodes", "interview_events"):
+                row = self._db.query_one(f"SELECT COUNT(*) AS n FROM {tbl}")
+                counts[tbl] = int((row or {}).get("n", 0))
+        return {"controls": st, "stored_counts": counts}

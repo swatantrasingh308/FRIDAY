@@ -73,6 +73,8 @@ class TranscriptSegment:
     label: str = "Meeting audio"
     confidence: float = 1.0
     corrected_text: str = ""
+    translated_text: str = ""
+    translation_lang: str = ""
 
     @property
     def effective_text(self) -> str:
@@ -318,6 +320,7 @@ class AudioIntelligenceEngine:
         self.mode: CaptureMode = CaptureMode.MIC_ONLY
         self.reply_mode: ReplyMode = ReplyMode.ASK_ON_DEMAND
         self.reply_language: str = "auto"
+        self.translation_target: str = ""
         self.context_window_sec: float = CONTEXT_WINDOW_SEC
         self.selected_device_index: int | None = None
         self.selected_device_name: str = ""
@@ -341,13 +344,14 @@ class AudioIntelligenceEngine:
         self._tts_until: float = 0.0
         self._tts_recent_text: str = ""
 
-        # Audio worker state
+        # Audio worker state (separate KaldiRecognizer per stream — NEVER interleave!)
         self._pcm_queue: queue.Queue[tuple[AudioStreamSource, bytes, int, int]] = queue.Queue(maxsize=64)
         self._worker_stop = threading.Event()
         self._loopback_thread: threading.Thread | None = None
         self._asr_thread: threading.Thread | None = None
-        self._vosk_rec = None
+        self._recognizers: dict[AudioStreamSource, Any] = {}
         self._vosk_model = None
+        self._asr_backend: str = "none"
         self._last_suggestion_q = ""
 
     # ── Status & Read-only View ─────────────────────────────────────────────
@@ -367,6 +371,7 @@ class AudioIntelligenceEngine:
                 "duration_sec": round(dur, 1),
                 "level": round(self._level, 3),
                 "no_signal": no_signal,
+                "translation_target": self.translation_target,
                 "device_name": self.selected_device_name,
                 "mic_muted": self.mic_muted,
                 "segment_count": len(self._segments),
@@ -511,8 +516,20 @@ class AudioIntelligenceEngine:
 
     def register_assistant_output(self, text: str, duration_sec: float = 2.5) -> None:
         with self._lock:
-            self._tts_recent_text = re.sub(r"\s+", " ", (text or "").casefold()).strip()
-            self._tts_until = time.monotonic() + max(0.5, duration_sec) + 0.6
+            cleaned = re.sub(r"\s+", " ", (text or "").casefold()).strip()
+            if cleaned:
+                self._tts_recent_text = cleaned
+            self._tts_until = max(self._tts_until, time.monotonic() + max(0.5, duration_sec) + 0.6)
+
+    def update_assistant_output_text(self, text: str) -> None:
+        """Update active TTS reference text dynamically as streamed words arrive."""
+        with self._lock:
+            cleaned = re.sub(r"\s+", " ", (text or "").casefold()).strip()
+            if cleaned:
+                self._tts_recent_text = cleaned
+                # Extend echo guard smoothly based on word count (~0.32s/word)
+                est = min(18.0, max(2.0, len(cleaned.split()) * 0.32))
+                self._tts_until = max(self._tts_until, time.monotonic() + est)
 
     def _is_tts_echo(self, text: str, now: float) -> bool:
         with self._lock:
@@ -548,18 +565,88 @@ class AudioIntelligenceEngine:
                 pass
 
     def _load_local_vosk(self, language: str) -> None:
+        self._recognizers.clear()
+        self._asr_backend = "none"
+        # Detect optional faster-whisper backend for higher Hinglish accuracy
+        try:
+            import importlib.util
+            if importlib.util.find_spec("faster_whisper") is not None:
+                self._asr_backend = "faster_whisper_available"
+        except Exception:
+            pass
         try:
             from core.custom_wake import find_vosk_model
-            from vosk import KaldiRecognizer, Model  # type: ignore
+            from vosk import Model  # type: ignore
             mpath = find_vosk_model(language)
             if mpath is None:
-                self._vosk_rec = None
+                self._vosk_model = None
                 return
             self._vosk_model = Model(str(mpath))
-            self._vosk_rec = KaldiRecognizer(self._vosk_model, TARGET_SR)
-            self._vosk_rec.SetWords(True)
-        except Exception:
-            self._vosk_rec = None
+            self._asr_backend = f"vosk:{mpath.name}"
+        except Exception as e:
+            self._vosk_model = None
+            try:
+                from core.logger import get_logger
+                get_logger("audio_intel").warning("Vosk load skipped: %s", e)
+            except Exception:
+                pass
+
+    def _get_recognizer_for_stream(self, source: AudioStreamSource):
+        with self._lock:
+            if self._vosk_model is None:
+                return None
+            rec = self._recognizers.get(source)
+            if rec is None:
+                try:
+                    from vosk import KaldiRecognizer  # type: ignore
+                    rec = KaldiRecognizer(self._vosk_model, TARGET_SR)
+                    rec.SetWords(True)
+                    self._recognizers[source] = rec
+                except Exception:
+                    return None
+            return rec
+
+    def test_loopback_endpoint(self, device_index: int | None = None, duration_sec: float = 1.2) -> dict[str, Any]:
+        """Short non-persistent loopback probe reporting live peak/RMS signal."""
+        if os.name != "nt":
+            return {"ok": False, "reason": "Windows WASAPI only."}
+        try:
+            import pyaudiowpatch as pa
+            pa_inst = pa.PyAudio()
+            try:
+                if device_index is None:
+                    devs = list_output_loopback_devices()
+                    if not devs:
+                        return {"ok": False, "reason": "No WASAPI loopback endpoint found."}
+                    device_index = next((d["index"] for d in devs if d["is_default"]), devs[0]["index"])
+                info = pa_inst.get_device_info_by_index(device_index)
+                ch = int(info.get("maxInputChannels", 2))
+                sr = int(info.get("defaultSampleRate", 48000))
+                chunk = max(512, int(sr * 0.05))
+                stream = pa_inst.open(
+                    format=pa.paInt16, channels=ch, rate=sr, input=True,
+                    input_device_index=device_index, frames_per_buffer=chunk,
+                )
+                peak = 0.0
+                steps = max(1, int(duration_sec / 0.05))
+                try:
+                    for _ in range(steps):
+                        data = stream.read(chunk, exception_on_overflow=False)
+                        s = pcm_to_16k_mono_int16(data, sr, ch)
+                        peak = max(peak, pcm_rms(s))
+                finally:
+                    stream.stop_stream()
+                    stream.close()
+                return {
+                    "ok": True,
+                    "rms_peak": round(peak, 4),
+                    "signal_detected": peak > 0.004,
+                    "device": str(info.get("name", device_index)),
+                }
+            finally:
+                pa_inst.terminate()
+        except Exception as e:
+            return {"ok": False, "reason": str(e)}
 
     def _wasapi_loopback_loop(self, device_index: int) -> None:
         stream = None
@@ -617,7 +704,7 @@ class AudioIntelligenceEngine:
             if not is_likely_speech_band(samples, TARGET_SR):
                 continue
 
-            rec = self._vosk_rec
+            rec = self._get_recognizer_for_stream(source)
             if rec is None:
                 continue
             try:
@@ -655,10 +742,22 @@ class AudioIntelligenceEngine:
             return None
 
         corrected = apply_self_corrections(raw)
+        translated = ""
+        target_lang = (self.translation_target or "").strip()
+        if is_final and target_lang and source != AudioStreamSource.USER_MIC:
+            try:
+                from core.translator import translate_text_realtime
+                tr = translate_text_realtime(corrected, target_lang=target_lang, prefer_offline=not self.cloud_processing_allowed)
+                t_val = (tr.get("translated") or "").strip()
+                if t_val and t_val.casefold() != corrected.casefold():
+                    translated = t_val
+            except Exception:
+                pass
         label = "Meeting audio" if source != AudioStreamSource.USER_MIC else "You"
         seg = TranscriptSegment(
             source=source, text=raw, timestamp=ts, is_final=is_final,
             label=label, corrected_text=corrected,
+            translated_text=translated, translation_lang=target_lang if translated else "",
         )
 
         if self._on_caption:
@@ -755,6 +854,24 @@ class AudioIntelligenceEngine:
         if not lines:
             return "No recent playback speech captured in the last minute."
         return " ".join(lines[-8:])
+
+    def summarize_meeting_structured(self) -> dict[str, Any]:
+        """Structured meeting minutes (#54): summary, detected questions, action hints."""
+        with self._lock:
+            segs = [s.effective_text for s in self._segments if s.source != AudioStreamSource.USER_MIC]
+            qs = [q.effective_text for q in self._recent_questions]
+        action_items = [
+            t for t in segs
+            if re.search(r"\b(will|please|action item|send|schedule|follow up|review|share)\b", t, re.I)
+        ]
+        summary_txt = " ".join(segs[-12:]) if segs else "No meeting speech captured yet."
+        return {
+            "segment_count": len(segs),
+            "question_count": len(qs),
+            "questions": qs[-8:],
+            "action_items": action_items[-8:],
+            "summary": summary_txt,
+        }
 
 
 _GLOBAL_AUDIO_INTEL: AudioIntelligenceEngine | None = None

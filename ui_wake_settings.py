@@ -33,7 +33,7 @@ from core.custom_wake import (
 )
 from core.desktop_lifecycle import (
     create_or_repair_desktop_shortcut, is_windows_startup_enabled,
-    load_launch_wake_config, save_launch_wake_config, set_windows_startup,
+    load_launch_wake_config, resolve_launch_wake_config, save_launch_wake_config, set_windows_startup,
 )
 from ui_theme import Theme, draw_angular_panel, heading_font, mono_font, qcol, ui_font
 
@@ -53,10 +53,12 @@ class LaunchWakeOverlay(QWidget):
         self._assistant_name = assistant_name
         self._wake_engine = wake_engine
         self._on_log = on_log
-        self._cfg = load_launch_wake_config(self._cfg_path)
+        self._cfg = resolve_launch_wake_config(self._cfg_path)
+        self._initial_mic = str(self._cfg.get("preferred_mic", ""))
         self._testing = False
         self._meter_stream = None
         self._meter_level = 0.0
+        self._external_meter_active = False
 
         self.setFixedSize(self._OW, self._OH)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -344,15 +346,36 @@ class LaunchWakeOverlay(QWidget):
 
     def _populate_mics(self) -> None:
         try:
+            from core import audio_devices
+            names = audio_devices.list_inputs()
+            if names:
+                for name in names:
+                    self._mic_combo.addItem(name[:46], name)
+                return
+        except Exception:
+            pass
+        try:
             import sounddevice as sd
+            seen: set[str] = set()
             for idx, dev in enumerate(sd.query_devices()):
                 if isinstance(dev, dict) and dev.get("max_input_channels", 0) > 0:
                     name = str(dev.get("name", f"Mic {idx}"))
-                    self._mic_combo.addItem(name[:46], name)
+                    if name not in seen:
+                        seen.add(name)
+                        self._mic_combo.addItem(name[:46], name)
         except Exception:
             pass
 
+    def push_mic_level(self, level: float) -> None:
+        """Accept live mic level from main.py's single audio owner (avoids duplicate streams!)."""
+        self._external_meter_active = True
+        if self._meter_stream is not None:
+            self._stop_meter_preview()
+        self._meter_level = max(self._meter_level, min(1.0, float(level)))
+
     def _start_meter_preview(self) -> None:
+        if self._external_meter_active:
+            return
         try:
             import numpy as np
             import sounddevice as sd
@@ -465,6 +488,13 @@ class LaunchWakeOverlay(QWidget):
         want_quiet = self._chk_quiet.isChecked()
         set_windows_startup(want_startup, quiet_background=want_quiet)
 
+        # Always exit test mode on save so live wake triggers aren't swallowed!
+        if self._wake_engine is not None and (self._testing or self._wake_engine.test_mode):
+            self._wake_engine.stop_test_mode()
+            self._testing = False
+            self._btn_test.setText("TEST PHRASE (3×)")
+            self._test_status.setText("Test mode ended on save — live voice wake active.")
+
         # Atomic swap on live wake engine if attached
         if self._wake_engine is not None:
             if wake_on:
@@ -473,12 +503,15 @@ class LaunchWakeOverlay(QWidget):
                     sensitivity=self._sens_slider.value() / 100.0,
                     enabled=True, load_backend=True,
                 )
+                print(f"[CustomWake] Updated: {sw}")
                 if not sw.get("ok"):
                     self._msg_lbl.setText(f"Retained previous phrase: {sw.get('error')}")
                     return
             else:
                 self._wake_engine.disable_immediately()
+                print("[CustomWake] Disabled via Launch & Voice Wake.")
 
+        picked_mic = str(self._mic_combo.currentData() or "")
         updates = {
             "desktop_launch_fullscreen": self._chk_fs.isChecked(),
             "start_at_signin": want_startup,
@@ -493,9 +526,17 @@ class LaunchWakeOverlay(QWidget):
             "wake_sensitivity": round(self._sens_slider.value() / 100.0, 2),
             "wake_chime": self._chk_chime.isChecked(),
             "command_timeout_sec": int(self._timeout_spin.value()),
-            "preferred_mic": str(self._mic_combo.currentData() or ""),
+            "preferred_mic": picked_mic,
         }
         saved = save_launch_wake_config(self._cfg_path, updates)
+        saved["_mic_changed"] = picked_mic != self._initial_mic
+        self._initial_mic = picked_mic
+        # Keep main.py's single canonical input device in sync!
+        try:
+            from memory.config_manager import save_input_device
+            save_input_device(picked_mic)
+        except Exception:
+            pass
         warn = f"  Warning: {val['warnings'][0]}" if val["warnings"] else ""
         self._msg_lbl.setText(f"Saved! Voice wake: {'ON' if wake_on else 'OFF'} ('{saved['wake_phrase']}').{warn}")
         if self._on_log:

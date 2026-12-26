@@ -2,8 +2,10 @@ import json
 from datetime import datetime
 from threading import Lock
 from pathlib import Path
+from typing import Any
 import sys
 
+from core.security import atomic_write_json, user_data_dir
 from core.local_nlp import bm25_scores, phrase_similarity, tokenize
 
 
@@ -13,8 +15,23 @@ def get_base_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _default_memory_path() -> Path:
+    if getattr(sys, "frozen", False):
+        up = user_data_dir() / "long_term.json"
+        if not up.is_file():
+            bundled = get_base_dir() / "memory" / "long_term.json"
+            if bundled.is_file():
+                try:
+                    up.parent.mkdir(parents=True, exist_ok=True)
+                    up.write_bytes(bundled.read_bytes())
+                except Exception:
+                    pass
+        return up
+    return get_base_dir() / "memory" / "long_term.json"
+
+
 BASE_DIR         = get_base_dir()
-MEMORY_PATH      = BASE_DIR / "memory" / "long_term.json"
+MEMORY_PATH      = _default_memory_path()
 _lock            = Lock()
 MAX_VALUE_LENGTH = 380
 
@@ -55,22 +72,48 @@ def _empty_memory() -> dict:
         "notes":         {},
     }
 
-def load_memory() -> dict:
-    if not MEMORY_PATH.exists():
-        return _empty_memory()
-    with _lock:
+def _normalize_memory_shape(data: Any) -> dict | None:
+    if not isinstance(data, dict):
+        return None
+    base = _empty_memory()
+    for key in base:
+        if key not in data or not isinstance(data[key], dict):
+            data[key] = {}
+    return data
+
+
+def _read_with_backup(path: Path) -> dict | None:
+    for cand in (path, path.with_suffix(path.suffix + ".bak")):
+        if not cand.is_file():
+            continue
         try:
-            data = json.loads(MEMORY_PATH.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                base = _empty_memory()
-                for key in base:
-                    if key not in data:
-                        data[key] = {}
-                return data
-            return _empty_memory()
+            raw = json.loads(cand.read_text(encoding="utf-8"))
+            norm = _normalize_memory_shape(raw)
+            if norm is not None:
+                if cand != path:
+                    print(f"[Memory] 🛟 Recovered memory from backup: {cand.name}")
+                    try:
+                        atomic_write_json(path, norm, indent=2)
+                    except Exception:
+                        pass
+                return norm
         except Exception as e:
-            print(f"[Memory] ⚠️ Load error: {e}")
+            print(f"[Memory] ⚠️ Load error on {cand.name}: {e}")
+    return None
+
+
+def load_memory() -> dict:
+    with _lock:
+        if not MEMORY_PATH.exists() and not MEMORY_PATH.with_suffix(MEMORY_PATH.suffix + ".bak").exists():
+            # Seed from user_data_dir mirror if present when MEMORY_PATH is the default repo store
+            mirror = user_data_dir() / "long_term.json"
+            if MEMORY_PATH != mirror and mirror.is_file():
+                rec = _read_with_backup(mirror)
+                if rec is not None:
+                    return rec
             return _empty_memory()
+        rec = _read_with_backup(MEMORY_PATH)
+        return rec if rec is not None else _empty_memory()
 
 def _all_entries(memory: dict) -> list[tuple]:
     entries = []
@@ -116,16 +159,32 @@ def _trim_to_limit(memory: dict) -> dict:
             pass
     return memory
 
+def _write_memory_atomic(memory: dict) -> None:
+    MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with _lock:
+        if MEMORY_PATH.is_file():
+            try:
+                bak = MEMORY_PATH.with_suffix(MEMORY_PATH.suffix + ".bak")
+                bak.write_bytes(MEMORY_PATH.read_bytes())
+            except Exception:
+                pass
+        atomic_write_json(MEMORY_PATH, memory, indent=2)
+        # Keep non-frozen mirror synced when operating on the default store (never touch temp tests)
+        if "temp" not in str(MEMORY_PATH).casefold():
+            mirror = user_data_dir() / "long_term.json"
+            if MEMORY_PATH != mirror:
+                try:
+                    mirror.parent.mkdir(parents=True, exist_ok=True)
+                    atomic_write_json(mirror, memory, indent=2)
+                except Exception:
+                    pass
+
+
 def save_memory(memory: dict) -> None:
     if not isinstance(memory, dict):
         return
     memory = _trim_to_limit(memory)
-    MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with _lock:
-        MEMORY_PATH.write_text(
-            json.dumps(memory, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+    _write_memory_atomic(memory)
 
 
 def _truncate_value(val: str) -> str:
@@ -433,13 +492,76 @@ def save_session_summary(summary: str, language: str = "") -> None:
         entry["language"] = language
     sessions.append(entry)
     memory["sessions"] = sessions[-_SESSION_MAX:]
-    with _lock:
-        MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        MEMORY_PATH.write_text(
-            json.dumps(memory, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+    _write_memory_atomic(memory)
     print(f"[Memory] 📝 Session saved ({entry['date']}): {summary[:60]}…")
+
+
+def _checkpoint_path() -> Path:
+    if "temp" in str(MEMORY_PATH).casefold() or MEMORY_PATH.parent.name != "memory" and not getattr(sys, "frozen", False):
+        return MEMORY_PATH.with_name("session_checkpoint.json")
+    return user_data_dir() / "session_checkpoint.json"
+
+
+def save_session_checkpoint(
+    turns: list[str],
+    *,
+    objective: str = "",
+    language: str = "",
+    reason: str = "turn",
+) -> None:
+    """Persist rolling cross-session context checkpoint so reconnects/restarts
+    never lose ongoing conversation context even if Live session resumption expires."""
+    clean_turns = [str(t).strip()[:320] for t in (turns or []) if str(t).strip()][-10:]
+    if not clean_turns and not objective:
+        return
+    cp_path = _checkpoint_path()
+    payload = {
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+        "reason": reason,
+        "objective": str(objective or "")[:240],
+        "language": str(language or ""),
+        "turns": clean_turns,
+    }
+    try:
+        cp_path.parent.mkdir(parents=True, exist_ok=True)
+        bak = cp_path.with_suffix(".json.bak")
+        if cp_path.is_file():
+            try:
+                bak.write_bytes(cp_path.read_bytes())
+            except Exception:
+                pass
+        atomic_write_json(cp_path, payload, indent=2)
+    except Exception as e:
+        print(f"[Memory] ⚠️ Checkpoint save error: {e}")
+
+
+def load_session_checkpoint() -> dict:
+    """Load the latest valid rolling session checkpoint (recovering from .bak if needed)."""
+    cp_path = _checkpoint_path()
+    for cand in (cp_path, cp_path.with_suffix(".json.bak")):
+        if not cand.is_file():
+            continue
+        try:
+            data = json.loads(cand.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and (data.get("turns") or data.get("objective")):
+                return data
+        except Exception:
+            continue
+    return {}
+
+
+def format_checkpoint_for_prompt(max_turns: int = 6) -> str:
+    cp = load_session_checkpoint()
+    turns = list(cp.get("turns") or [])[-max(1, max_turns):]
+    obj = str(cp.get("objective") or "").strip()
+    if not turns and not obj:
+        return ""
+    lines = ["[RECENT SESSION CHECKPOINT — seamless continuation across reconnects/restarts]"]
+    if obj:
+        lines.append(f"Active topic/goal: {obj}")
+    for t in turns:
+        lines.append(f"  • {t}")
+    return "\n".join(lines) + "\n"
 
 
 def pop_last_session() -> dict | None:
@@ -457,10 +579,7 @@ def pop_last_session() -> dict | None:
                 return None
             entry = sessions.pop()          # remove the last entry
             memory["sessions"] = sessions
-            MEMORY_PATH.write_text(
-                json.dumps(memory, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
+            atomic_write_json(MEMORY_PATH, memory, indent=2)
             return entry
         except Exception as e:
             print(f"[Memory] ⚠️ pop_last_session error: {e}")

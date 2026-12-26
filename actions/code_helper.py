@@ -22,21 +22,77 @@ from core import gemini
 
 
 def _get_api_key() -> str:
+    try:
+        from memory.config_manager import get_gemini_key
+        k = get_gemini_key()
+        if k:
+            return k
+    except Exception:
+        pass
     with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+        return json.load(f).get("gemini_api_key", "")
 
 
 def _get_gemini(tier: str = gemini.SMART):
-    """Writing and fixing code is the reasoning tier; a 60s deadline because a
-    whole file can come back."""
+    """Writing and fixing code is the reasoning tier; falls back offline when Gemini is unreachable."""
+    class _OfflineResp:
+        def __init__(self, text: str):
+            self.text = text
+
     class _W:
         def generate_content(self, contents):
             resp = gemini.call(contents, tier=tier, timeout_ms=60000)
             if resp is None:
+                try:
+                    from core.offline_engine import offline_generate_text
+                    fb = offline_generate_text(str(contents))
+                    if fb:
+                        return _OfflineResp(fb)
+                except Exception:
+                    pass
                 raise RuntimeError("every Gemini model on the ladder failed")
             return resp
 
     return _W()
+
+
+def _preferred_language(language: str) -> str:
+    if language and language.strip():
+        return language.strip()
+    try:
+        from intelligence.engine import AdaptiveIntelligence
+        pref = AdaptiveIntelligence.get_instance().profile.get_effective_preference("coding_language", "")
+        if pref:
+            return str(pref)
+    except Exception:
+        pass
+    return "python"
+
+
+def _validate_and_fix_code(code: str, language: str, description: str, model=None) -> tuple[str, str]:
+    """Validate Python syntax locally and run one repair pass if invalid."""
+    if (language or "").lower() not in ("python", "py"):
+        return code, ""
+    try:
+        from core.debugger import check_python_ast
+        chk = check_python_ast(code)
+        if chk.get("valid"):
+            return code, "AST syntax check passed"
+        syn = chk.get("syntax_error") or {}
+        err = f"Syntax error line {syn.get('line', '?')}: {syn.get('msg', 'invalid syntax')}"
+        if model is not None:
+            try:
+                fixed = _fix_code(code, err, description or "Fix Python syntax")
+                chk2 = check_python_ast(fixed)
+                if chk2.get("valid"):
+                    return fixed, "Auto-fixed syntax error (AST check passed)"
+                syn2 = chk2.get("syntax_error") or {}
+                return fixed, f"Warning: {syn2.get('msg', 'syntax error')}"
+            except Exception:
+                pass
+        return code, f"Warning: {err}"
+    except Exception:
+        return code, ""
 
 
 def _clean_code(text: str) -> str:
@@ -78,7 +134,23 @@ def _read_file(file_path: str) -> tuple[str, str]:
 def _save_file(path: Path, content: str) -> str:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        previous = path.read_text(encoding="utf-8", errors="ignore") if path.exists() else None
+        try:
+            from core.security import atomic_write_text
+            atomic_write_text(path, content)
+        except Exception:
+            path.write_text(content, encoding="utf-8")
+        try:
+            from core.undo import push_undo
+            def _undo_code_save():
+                if previous is None:
+                    path.unlink(missing_ok=True)
+                    return f"Removed created file: {path.name}"
+                path.write_text(previous, encoding="utf-8")
+                return f"Restored previous version of: {path.name}"
+            push_undo(f"code write {path.name}", _undo_code_save)
+        except Exception:
+            pass
         return f"Saved to: {path}"
     except Exception as e:
         return f"Could not save: {e}"
@@ -165,7 +237,7 @@ def _detect_intent(description: str, file_path: str, code: str) -> str:
     return "write"
 
 def _write(description: str, language: str, output_path: str, player=None) -> tuple[str, Path]:
-    lang  = language or "python"
+    lang  = _preferred_language(language)
     model = _get_gemini()
 
     prompt = f"""You are an expert {lang} developer.
@@ -183,6 +255,7 @@ Code:"""
 
     response = model.generate_content(prompt)
     code     = _clean_code(response.text)
+    code, _note = _validate_and_fix_code(code, lang, description, model=model)
     path     = _resolve_save_path(output_path, lang)
     _save_file(path, code)
     return code, path
@@ -341,9 +414,12 @@ Updated code:"""
     except Exception as e:
         return f"Could not edit code: {e}"
 
+    lang_hint = "python" if str(file_path).lower().endswith(".py") else ""
+    edited, ast_note = _validate_and_fix_code(edited, lang_hint, instruction, model=model)
     status = _save_file(Path(file_path), edited)
     print(f"[Code] ✅ Edited: {file_path}")
-    return f"File edited. {status}\n\nPreview:\n{_preview(edited)}"
+    note_suffix = f" ({ast_note})" if ast_note else ""
+    return f"File edited. {status}{note_suffix}\n\nPreview:\n{_preview(edited)}"
 
 
 def _explain_action(file_path, code, player) -> str:
@@ -420,6 +496,7 @@ Optimized code:"""
     except Exception as e:
         return f"Could not optimize code: {e}"
 
+    optimized, _ = _validate_and_fix_code(optimized, lang, "Optimize code", model=model)
     # Kaydet
     if file_path:
         save_path = Path(file_path)
@@ -581,8 +658,20 @@ def code_helper(
     elif action == "screen_debug":
         return _screen_debug_action(description, file_path, player, speak)
 
+    elif action == "refactor":
+        from core.debugger import suggest_refactorings
+        target_code = code
+        if not target_code and file_path:
+            target_code, err = _read_file(file_path)
+            if err:
+                return err
+        if not target_code:
+            return "Provide 'code' or 'file_path' for refactor analysis."
+        res = suggest_refactorings(target_code, filename=file_path or "<snippet>")
+        return json.dumps(res, indent=2)
+
     else:
-        return f"Unknown action: '{action}'. Use write, edit, explain, run, build, optimize, or screen_debug."
+        return f"Unknown action: '{action}'. Use write, edit, explain, run, build, optimize, refactor, or screen_debug."
 
 
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
@@ -594,7 +683,7 @@ TOOL = {
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "write | edit | explain | run | build | auto (default: auto)"
+                "description": "write | edit | explain | run | build | optimize | refactor | screen_debug | auto (default: auto)"
             },
             "description": {
                 "type": "STRING",

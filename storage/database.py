@@ -10,13 +10,27 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
+from core.security import user_data_dir
+
 
 def _default_db_path() -> Path:
+    if getattr(sys, "frozen", False):
+        up = user_data_dir() / "jerry_intelligence.db"
+        if not up.is_file():
+            bundled = Path(__file__).resolve().parent / "jerry_intelligence.db"
+            if bundled.is_file():
+                try:
+                    up.parent.mkdir(parents=True, exist_ok=True)
+                    up.write_bytes(bundled.read_bytes())
+                except Exception:
+                    pass
+        return up
     return Path(__file__).resolve().parent / "jerry_intelligence.db"
 
 
@@ -184,6 +198,90 @@ CREATE TABLE IF NOT EXISTS action_stats (
     updated_at     REAL NOT NULL,
     PRIMARY KEY (action_name, intent)
 );
+
+CREATE TABLE IF NOT EXISTS tool_param_stats (
+    tool_name      TEXT NOT NULL,
+    intent         TEXT NOT NULL DEFAULT 'general',
+    param_name     TEXT NOT NULL,
+    param_value    TEXT NOT NULL,
+    attempts       INTEGER NOT NULL DEFAULT 0,
+    successes      INTEGER NOT NULL DEFAULT 0,
+    avg_latency_ms REAL NOT NULL DEFAULT 0.0,
+    updated_at     REAL NOT NULL,
+    PRIMARY KEY (tool_name, intent, param_name, param_value)
+);
+
+CREATE TABLE IF NOT EXISTS session_threads (
+    thread_id             TEXT PRIMARY KEY,
+    user_id               TEXT NOT NULL DEFAULT 'default',
+    summary               TEXT NOT NULL DEFAULT '',
+    entities_json         TEXT NOT NULL DEFAULT '{}',
+    active_objective      TEXT NOT NULL DEFAULT '',
+    compressed_turns_blob BLOB,
+    updated_at            REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS contextual_reminders (
+    reminder_id       TEXT PRIMARY KEY,
+    user_id           TEXT NOT NULL DEFAULT 'default',
+    title             TEXT NOT NULL DEFAULT '',
+    message           TEXT NOT NULL,
+    trigger_type      TEXT NOT NULL DEFAULT 'time',
+    trigger_spec_json TEXT NOT NULL DEFAULT '{}',
+    recurrence        TEXT NOT NULL DEFAULT 'none',
+    due_at            REAL,
+    status            TEXT NOT NULL DEFAULT 'pending',
+    snoozed_until     REAL,
+    created_at        REAL NOT NULL,
+    fired_at          REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ctx_rem_status ON contextual_reminders(status, due_at);
+
+CREATE TABLE IF NOT EXISTS neural_weights (
+    model_key    TEXT PRIMARY KEY,
+    weights_blob BLOB NOT NULL,
+    quant_scale  REAL NOT NULL DEFAULT 1.0,
+    metrics_json TEXT NOT NULL DEFAULT '{}',
+    updated_at   REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS interview_candidates (
+    candidate_id           TEXT PRIMARY KEY,
+    meeting_code           TEXT NOT NULL DEFAULT '',
+    name                   TEXT NOT NULL,
+    role                   TEXT NOT NULL DEFAULT '',
+    scheduled_time         TEXT NOT NULL DEFAULT '',
+    status                 TEXT NOT NULL DEFAULT 'waiting',
+    queue_order            INTEGER NOT NULL DEFAULT 0,
+    estimated_duration_min INTEGER NOT NULL DEFAULT 20,
+    notes                  TEXT NOT NULL DEFAULT '',
+    joined_at              REAL,
+    greeted                INTEGER NOT NULL DEFAULT 0,
+    updated_at             REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cand_meeting ON interview_candidates(meeting_code, queue_order);
+
+CREATE TABLE IF NOT EXISTS interview_events (
+    event_id     TEXT PRIMARY KEY,
+    meeting_code TEXT NOT NULL DEFAULT '',
+    speaker      TEXT NOT NULL DEFAULT '',
+    event_type   TEXT NOT NULL DEFAULT 'utterance',
+    content      TEXT NOT NULL,
+    response     TEXT NOT NULL DEFAULT '',
+    created_at   REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cloud_sync_log (
+    sync_id    TEXT PRIMARY KEY,
+    provider   TEXT NOT NULL,
+    direction  TEXT NOT NULL,
+    item_count INTEGER NOT NULL DEFAULT 0,
+    status     TEXT NOT NULL,
+    detail     TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL
+);
 """
 
 
@@ -194,15 +292,33 @@ class IntelligenceDB:
         self.path = Path(db_path) if db_path is not None else _default_db_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(
+        self._conn = self._open_verified_conn()
+        with self._lock:
+            self._conn.executescript(_SCHEMA)
+            self._conn.commit()
+
+    def _open_verified_conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(
             str(self.path),
             check_same_thread=False,
             timeout=15.0,
         )
-        self._conn.row_factory = sqlite3.Row
-        with self._lock:
-            self._conn.executescript(_SCHEMA)
-            self._conn.commit()
+        conn.row_factory = sqlite3.Row
+        try:
+            chk = conn.execute("PRAGMA quick_check").fetchone()
+            if chk and str(chk[0]).lower() != "ok":
+                raise sqlite3.DatabaseError(f"quick_check failed: {chk[0]}")
+        except Exception as e:
+            conn.close()
+            corrupt = self.path.with_suffix(f".corrupt.{int(time.time())}.db")
+            try:
+                self.path.replace(corrupt)
+                print(f"[Storage] 🛟 Corrupted DB moved to {corrupt.name}; recreating cleanly ({e}).")
+            except Exception:
+                pass
+            conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=15.0)
+            conn.row_factory = sqlite3.Row
+        return conn
 
     def execute(self, sql: str, params: tuple | list = ()) -> sqlite3.Cursor:
         with self._lock:
@@ -245,11 +361,13 @@ class IntelligenceDB:
         allowed = {
             "memories", "memory_vectors", "episodes", "corrections",
             "interactions", "rewards", "policy_versions", "autonomy_audit",
-            "action_stats",
+            "action_stats", "tool_param_stats", "session_threads",
+            "contextual_reminders", "neural_weights",
+            "interview_candidates", "interview_events", "cloud_sync_log",
         }
         if table not in allowed:
             raise ValueError(f"Unsupported table: {table}")
-        if user_id and table not in ("policy_versions", "action_stats"):
+        if user_id and table not in ("policy_versions", "action_stats", "tool_param_stats", "neural_weights"):
             self.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
         else:
             self.execute(f"DELETE FROM {table}")

@@ -290,13 +290,77 @@ def reminder(
     player=None,
     session_memory=None,
 ) -> str:
+    params = parameters or {}
+    action = str(params.get("action", "") or "").strip().lower()
+    message = str(params.get("message", "Reminder") or "Reminder").strip()
+    date_str = str(params.get("date", "") or "").strip()
+    time_str = str(params.get("time", "") or "").strip()
+    natural_text = str(params.get("natural_text", "") or "").strip()
+    trigger_type = str(params.get("trigger_type", "time") or "time").strip().lower()
+    trigger_app = str(params.get("trigger_app", "") or "").strip()
+    recurrence = str(params.get("recurrence", "none") or "none").strip().lower()
+    reminder_id = str(params.get("reminder_id", "") or "").strip()
 
-    date_str = parameters.get("date", "").strip()
-    time_str = parameters.get("time", "").strip()
-    message  = parameters.get("message", "Reminder").strip()
+    # Contextual reminder management actions
+    if action in ("list", "complete", "delete", "snooze") or trigger_type != "time" or (natural_text and not (date_str and time_str)):
+        try:
+            from core.contextual_reminders import ContextualReminderEngine, parse_natural_time
+            eng = ContextualReminderEngine()
+
+            if action == "list":
+                items = eng.list_reminders(status=str(params.get("status", "pending")))
+                if not items:
+                    return "No pending contextual reminders."
+                lines = []
+                for it in items:
+                    due_s = datetime.fromtimestamp(it["due_at"]).strftime("%Y-%m-%d %H:%M") if it.get("due_at") else it["trigger_type"]
+                    rec_s = f" ({it['recurrence']})" if it.get("recurrence") not in (None, "", "none") else ""
+                    lines.append(f"- [{it['reminder_id']}] {it['message']} — {due_s}{rec_s}")
+                return "Reminders:\n" + "\n".join(lines)
+
+            if action == "complete":
+                return "Reminder marked completed." if eng.complete_reminder(reminder_id) else "Reminder ID not found."
+            if action == "delete":
+                return "Reminder deleted." if eng.delete_reminder(reminder_id) else "Reminder ID not found."
+            if action == "snooze":
+                mins = int(params.get("minutes", 10))
+                return f"Snoozed for {mins} minutes." if eng.snooze_reminder(reminder_id, mins) else "Reminder ID not found."
+
+            # Contextual trigger (app_focus, idle_return, metric) or natural-language time
+            if trigger_type == "app_focus":
+                if not trigger_app:
+                    return "Provide 'trigger_app' (e.g. 'chrome', 'vscode') for an app-focus reminder."
+                rec = eng.add_reminder(message=message, trigger_type="app_focus", trigger_spec={"app": trigger_app}, recurrence=recurrence)
+                return f"Contextual reminder armed [{rec['reminder_id']}]: will notify when you focus {trigger_app}."
+            if trigger_type == "idle_return":
+                mins = int(params.get("idle_minutes", 15))
+                rec = eng.add_reminder(message=message, trigger_type="idle_return", trigger_spec={"min_idle_sec": mins * 60})
+                return f"Contextual reminder armed [{rec['reminder_id']}]: will notify after {mins}m idle return."
+            if trigger_type == "metric":
+                rec = eng.add_reminder(
+                    message=message,
+                    trigger_type="metric",
+                    trigger_spec={
+                        "metric": params.get("metric", "ram_percent"),
+                        "op": params.get("op", ">="),
+                        "threshold": float(params.get("threshold", 85)),
+                    },
+                )
+                return f"Metric reminder armed [{rec['reminder_id']}]: {message}."
+
+            # Natural language time
+            dt, parsed_rec = parse_natural_time(natural_text or message)
+            if dt is not None:
+                eff_rec = recurrence if recurrence != "none" else parsed_rec
+                rec = eng.add_reminder(message=message, trigger_type="time", due_at=dt.timestamp(), recurrence=eff_rec)
+                if player:
+                    player.write_log(f"[Reminder] ✅ {dt.strftime('%Y-%m-%d %H:%M')} — {message[:40]}")
+                return f"Reminder set [{rec['reminder_id']}] for {dt.strftime('%B %d at %I:%M %p')}" + (f" (repeats {eff_rec})." if eff_rec != "none" else ".")
+        except Exception as e:
+            return f"Contextual reminder error: {e}"
 
     if not date_str or not time_str:
-        return "I need both a date and a time to set a reminder."
+        return "I need both a date and a time (or a natural-language phrase like 'in 15 minutes' or trigger_type='app_focus') to set a reminder."
 
     try:
         target_dt = datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M")
@@ -309,6 +373,15 @@ def reminder(
     os_name    = _get_os()
     safe_msg   = _sanitise(message)
     task_name  = f"JERRYReminder_{target_dt.strftime('%Y%m%d_%H%M%S')}"
+
+    # Also save into contextual reminder store for unified listing & in-app alerting
+    try:
+        from core.contextual_reminders import ContextualReminderEngine
+        ContextualReminderEngine().add_reminder(
+            message=safe_msg, trigger_type="time", due_at=target_dt.timestamp(), recurrence=recurrence,
+        )
+    except Exception:
+        pass
 
     try:
         script_path = _write_notify_script(task_name, safe_msg, os_name)
@@ -340,28 +413,25 @@ def reminder(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "reminder",
-    "description": "Sets a timed reminder using Task Scheduler.",
+    "description": (
+        "Sets, lists, snoozes, completes, or deletes timed, recurring (daily/weekly), natural-language "
+        "('in 15 minutes', 'tomorrow 9am'), or contextual reminders (trigger on app focus, idle return, or metric threshold)."
+    ),
     "parameters": {
         "type": "OBJECT",
         "properties": {
-            "date": {
-                "type": "STRING",
-                "description": "Date in YYYY-MM-DD format"
-            },
-            "time": {
-                "type": "STRING",
-                "description": "Time in HH:MM format (24h)"
-            },
-            "message": {
-                "type": "STRING",
-                "description": "Reminder message text"
-            }
+            "action": {"type": "STRING", "description": "add (default) | list | complete | snooze | delete"},
+            "date": {"type": "STRING", "description": "Date in YYYY-MM-DD format"},
+            "time": {"type": "STRING", "description": "Time in HH:MM format (24h)"},
+            "natural_text": {"type": "STRING", "description": "Natural time expression (e.g. 'in 20 minutes', 'tomorrow 9am')"},
+            "trigger_type": {"type": "STRING", "description": "time (default) | app_focus | idle_return | metric"},
+            "trigger_app": {"type": "STRING", "description": "Target app name when trigger_type='app_focus'"},
+            "recurrence": {"type": "STRING", "description": "none (default) | daily | weekly"},
+            "reminder_id": {"type": "STRING", "description": "Reminder ID for complete/snooze/delete"},
+            "minutes": {"type": "INTEGER", "description": "Minutes for snooze (default 10)"},
+            "message": {"type": "STRING", "description": "Reminder message text"},
         },
-        "required": [
-            "date",
-            "time",
-            "message"
-        ]
+        "required": [],
     },
     "handler": reminder,
 }

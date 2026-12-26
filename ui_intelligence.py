@@ -204,6 +204,21 @@ class IntelligenceOverlay(QWidget):
             trow.addWidget(b, 1)
         root.addLayout(trow)
 
+        # Granular Privacy & Offline Controls
+        prow2 = QHBoxLayout()
+        prow2.setSpacing(6)
+        self._btn_cvis = self._make_btn("CLOUD VISION: ON")
+        self._btn_cvis.clicked.connect(self._toggle_cloud_vision)
+        self._btn_clip = self._make_btn("CLIPBOARD: ON")
+        self._btn_clip.clicked.connect(self._toggle_clipboard_mon)
+        self._btn_shield = self._make_btn("WINDOW SHIELD: ON")
+        self._btn_shield.clicked.connect(self._toggle_window_shield)
+        self._btn_offline = self._make_btn("OFFLINE MODE: OFF")
+        self._btn_offline.clicked.connect(self._toggle_offline_mode)
+        for b in (self._btn_cvis, self._btn_clip, self._btn_shield, self._btn_offline):
+            prow2.addWidget(b, 1)
+        root.addLayout(prow2)
+
         # Saved Memories Browser
         mlbl = QLabel("SAVED MEMORIES (SELECT TO EDIT OR DELETE)")
         mlbl.setFont(heading_font(7, bold=True, letter_spacing=1.0))
@@ -332,6 +347,14 @@ class IntelligenceOverlay(QWidget):
         self._btn_learn.setText(f"LEARNING: {'ON' if priv['learning_enabled'] else 'OFF'}")
         self._btn_mem.setText(f"LONG-TERM: {'ON' if priv['long_term_memory_enabled'] else 'OFF'}")
         self._btn_priv.setText(f"PRIVATE MODE: {'ON' if priv['private_mode'] else 'OFF'}")
+        self._btn_cvis.setText(f"CLOUD VISION: {'ON' if priv.get('allow_cloud_vision', True) else 'OFF'}")
+        self._btn_clip.setText(f"CLIPBOARD: {'ON' if priv.get('allow_clipboard_monitor', True) else 'OFF'}")
+        self._btn_shield.setText(f"WINDOW SHIELD: {'ON' if priv.get('sensitive_window_shield', True) else 'OFF'}")
+        try:
+            from memory.config_manager import get_offline_mode
+            self._btn_offline.setText(f"OFFLINE MODE: {'ON' if get_offline_mode() else 'OFF'}")
+        except Exception:
+            pass
 
         self._ver_combo.clear()
         for v in st.get("policy_versions", []):
@@ -374,6 +397,37 @@ class IntelligenceOverlay(QWidget):
             self._intel.privacy.set_private_mode(nxt)
             self._log(f"SYS: Private conversation mode {'enabled' if nxt else 'disabled'}.")
             self.refresh()
+
+    def _toggle_cloud_vision(self) -> None:
+        if self._intel:
+            nxt = not self._intel.privacy._allow_cloud_vision
+            self._intel.privacy.set_allow_cloud_vision(nxt)
+            self._log(f"SYS: Cloud vision capture {'enabled' if nxt else 'local-only'}.")
+            self.refresh()
+
+    def _toggle_clipboard_mon(self) -> None:
+        if self._intel:
+            nxt = not self._intel.privacy._allow_clipboard_monitor
+            self._intel.privacy.set_allow_clipboard_monitor(nxt)
+            self._log(f"SYS: Clipboard monitoring {'enabled' if nxt else 'disabled'}.")
+            self.refresh()
+
+    def _toggle_window_shield(self) -> None:
+        if self._intel:
+            nxt = not self._intel.privacy._sensitive_window_shield
+            self._intel.privacy.set_sensitive_window_shield(nxt)
+            self._log(f"SYS: Sensitive window shield {'enabled' if nxt else 'disabled'}.")
+            self.refresh()
+
+    def _toggle_offline_mode(self) -> None:
+        try:
+            from memory.config_manager import get_offline_mode, save_offline_mode
+            nxt = not get_offline_mode()
+            save_offline_mode(nxt)
+            self._log(f"SYS: Offline mode {'enabled' if nxt else 'disabled'}.")
+        except Exception as e:
+            self._log(f"ERR: Offline toggle failed: {e}")
+        self.refresh()
 
     def _add_memory(self) -> None:
         text, ok = QInputDialog.getText(self, "Add Memory", "Content to remember:")

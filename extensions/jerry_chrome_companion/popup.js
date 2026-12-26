@@ -20,4 +20,18 @@ document.getElementById("stop").addEventListener("click", () => {
   });
 });
 
+let hostArmedUi = false;
+document.getElementById("arm_host").addEventListener("click", async () => {
+  hostArmedUi = !hostArmedUi;
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || !tab.url || !tab.url.startsWith("https://meet.google.com/")) {
+    statusEl.textContent = "Open a Google Meet tab first.";
+    return;
+  }
+  chrome.tabs.sendMessage(tab.id, { action: "meet_set_host_mode", query: hostArmedUi ? "arm" : "disarm" }, (res) => {
+    document.getElementById("arm_host").textContent = hostArmedUi ? "Disarm Interview Host Mode" : "Arm Interview Host Mode";
+    statusEl.textContent = res && res.armed ? "Interview Host Mode ARMED on this Meet tab." : "Interview Host Mode disarmed.";
+  });
+});
+
 refresh();

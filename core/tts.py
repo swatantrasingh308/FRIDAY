@@ -105,8 +105,9 @@ def _play_audio_bytes(audio_bytes: bytes) -> None:
 class EdgeTTSEngine:
     """Microsoft EdgeTTS – free, requires internet."""
 
-    def __init__(self, voice: str = "en-US-GuyNeural"):
+    def __init__(self, voice: str = "en-US-GuyNeural", rate: str = "+0%"):
         self.voice = voice
+        self.rate = rate or "+0%"
 
     def speak(self, text: str) -> None:
         loop = asyncio.new_event_loop()
@@ -119,7 +120,10 @@ class EdgeTTSEngine:
 
     async def _synth(self, text: str) -> bytes:
         import edge_tts
-        comm = edge_tts.Communicate(text, self.voice)
+        try:
+            comm = edge_tts.Communicate(text, self.voice, rate=self.rate)
+        except TypeError:
+            comm = edge_tts.Communicate(text, self.voice)
         buf  = bytearray()
         async for chunk in comm.stream():
             if chunk["type"] == "audio":
@@ -426,17 +430,35 @@ class TTSPlayer:
 # Factory
 # ---------------------------------------------------------------------------
 
+def _rate_float_to_edge_str(rate_val: float) -> str:
+    try:
+        pct = int(round((float(rate_val) - 1.0) * 100))
+    except Exception:
+        pct = 0
+    pct = max(-50, min(100, pct))
+    return f"+{pct}%" if pct >= 0 else f"{pct}%"
+
+
 def create_tts_player(config: dict) -> TTSPlayer:
-    engine_name = config.get("tts_engine", "edgetts").lower()
+    profile = {}
+    try:
+        from memory.config_manager import get_active_voice_profile
+        profile = get_active_voice_profile() or {}
+    except Exception:
+        profile = {}
+
+    engine_name = (config.get("tts_engine") or "edgetts").lower()
+    speech_rate = float(config.get("tts_speed") or profile.get("speech_rate", 1.0))
+
     if engine_name == "kokoro":
         voice  = config.get("tts_voice", "af_heart")
-        speed  = float(config.get("tts_speed", 1.0))
-        engine = KokoroTTSEngine(voice=voice, speed=speed)
+        engine = KokoroTTSEngine(voice=voice, speed=speech_rate)
     elif engine_name == "elevenlabs":
         api_key  = config.get("elevenlabs_api_key", "")
         voice_id = config.get("tts_voice", "pNInz6obpgDQGcFmaJgB")
         engine   = ElevenLabsTTSEngine(api_key=api_key, voice_id=voice_id)
     else:   # edgetts (default)
         voice  = config.get("tts_voice", "en-US-GuyNeural")
-        engine = EdgeTTSEngine(voice=voice)
+        rate_s = config.get("tts_rate") or _rate_float_to_edge_str(speech_rate)
+        engine = EdgeTTSEngine(voice=voice, rate=rate_s)
     return TTSPlayer(engine)

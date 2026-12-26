@@ -30,14 +30,22 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from pathlib import PurePosixPath
 from datetime import datetime
+from typing import Any
 
 # Model choice, timeout and fallback ladder all live in core/gemini.py.
 from core import gemini
 
 def _get_api_key() -> str:
+    try:
+        from memory.config_manager import get_gemini_key
+        k = get_gemini_key()
+        if k:
+            return k
+    except Exception:
+        pass
     config_path = Path(__file__).resolve().parent.parent / "config" / "api_keys.json"
     with open(config_path, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+        return json.load(f).get("gemini_api_key", "")
 
 
 def _gemini_client(tier: str = gemini.SMART):
@@ -58,28 +66,58 @@ def _detect_type(path: Path) -> str:
     image_exts = {"jpg", "jpeg", "png", "gif", "webp", "bmp", "tiff", "ico"}
     video_exts = {"mp4", "avi", "mov", "mkv", "wmv", "flv", "webm", "m4v", "3gp"}
     audio_exts = {"mp3", "wav", "ogg", "m4a", "aac", "flac", "wma", "opus"}
-    code_exts  = {"py", "js", "ts", "jsx", "tsx", "html", "css", "java", "c",
+    code_exts  = {"py", "js", "ts", "jsx", "tsx", "css", "java", "c",
                   "cpp", "cs", "go", "rs", "rb", "php", "swift", "kt", "sh",
-                  "bash", "ps1", "lua", "r", "m", "sql", "yaml", "toml"}
+                  "bash", "ps1", "lua", "r", "m", "sql"}
+    config_exts = {"yaml", "yml", "toml", "ini", "cfg", "conf", "env"}
     archive_exts = {"zip", "rar", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "7z"}
     design_exts = {"svg", "dxf", "obj", "stl", "step", "stp", "gltf", "glb", "3mf"}
 
     if path.name.lower().endswith((".tar.gz", ".tar.bz2", ".tar.xz")): return "archive"
-    if ext in image_exts:  return "image"
-    if ext in video_exts:  return "video"
-    if ext in audio_exts:  return "audio"
-    if ext in code_exts:   return "code"
+    if ext in image_exts:   return "image"
+    if ext in video_exts:   return "video"
+    if ext in audio_exts:   return "audio"
+    if ext in code_exts:    return "code"
+    if ext in config_exts:  return "config"
     if ext in archive_exts: return "archive"
-    if ext in design_exts: return "design"
-    if ext == "pdf":       return "pdf"
+    if ext in design_exts:  return "design"
+    if ext == "pdf":        return "pdf"
     if ext in ("docx", "doc"): return "docx"
     if ext in ("txt", "md", "rst", "log"): return "text"
     if ext in ("csv", "tsv"): return "csv"
     if ext in ("xlsx", "xls", "ods"): return "excel"
-    if ext == "json":      return "json"
-    if ext == "xml":       return "xml"
+    if ext == "json":       return "json"
+    if ext in ("jsonl", "ndjson"): return "jsonl"
+    if ext == "xml":        return "xml"
+    if ext in ("html", "htm"): return "html"
+    if ext == "ipynb":      return "notebook"
+    if ext in ("srt", "vtt"): return "subtitle"
+    if ext == "eml":        return "email"
+    if ext == "ics":        return "calendar"
+    if ext == "epub":       return "ebook"
+    if ext in ("sqlite", "sqlite3", "db"): return "database"
     if ext in ("pptx", "ppt"): return "pptx"
     return "unknown"
+
+
+def _ai_or_offline(prompt: str, raw_text: str) -> str:
+    """Run Gemini analysis with automatic offline extractive fallback."""
+    try:
+        model = _gemini_client()
+        response = model.generate_content(prompt)
+        text = (getattr(response, "text", "") or "").strip()
+        if text:
+            return text
+    except Exception:
+        pass
+    try:
+        from core.offline_engine import summarize_offline
+        summary = summarize_offline(raw_text, max_sentences=5)
+        if summary:
+            return f"[Offline summary] {summary}"
+    except Exception:
+        pass
+    return (raw_text or "")[:1200].strip() or "Unable to process content offline."
 
 
 def _file_size_str(path: Path) -> str:
@@ -326,9 +364,7 @@ def _process_pdf(path: Path, action: str, params: dict, speak=None) -> str:
             "reformat":       f"Reformat this text cleanly with proper structure:\n\n{text}",
         }
         try:
-            model    = _gemini_client()
-            response = model.generate_content(prompt_map.get(action, f"Analyze:\n\n{text}"))
-            result   = response.text.strip()
+            result = _ai_or_offline(prompt_map.get(action, f"Analyze:\n\n{text}"), text)
             if len(result) > 600 and params.get("save", True):
                 out = _output_path(path, action, ".txt")
                 out.write_text(result, encoding="utf-8")
@@ -411,14 +447,11 @@ def _process_text_doc(path: Path, file_type: str, action: str,
     }
 
     if action not in prompt_map:
-
+        instruction = instruction or action
         action  = "custom"
-        instruction = action
 
     try:
-        model    = _gemini_client()
-        response = model.generate_content(prompt_map[action])
-        result   = response.text.strip()
+        result = _ai_or_offline(prompt_map[action], content)
         if len(result) > 600 and params.get("save", True):
             out = _output_path(path, action, ".txt")
             out.write_text(result, encoding="utf-8")
@@ -547,12 +580,7 @@ def _process_json(path: Path, action: str, params: dict, speak=None) -> str:
         prompt  = f"Task: {action} this JSON data:\n{preview}"
         if params.get("instruction"):
             prompt = f"{params['instruction']}\n\nJSON data:\n{preview}"
-        try:
-            model    = _gemini_client()
-            response = model.generate_content(prompt)
-            return response.text.strip()
-        except Exception as e:
-            return f"AI processing failed: {e}"
+        return _ai_or_offline(prompt, preview)
 
     if action == "to_csv":
         try:
@@ -1008,6 +1036,282 @@ def _process_archive(path: Path, action: str, params: dict, speak=None) -> str:
     except Exception as e:
         return f"Archive {action} failed: {e}"
 
+def _parse_config_file(path: Path) -> tuple[str, Any]:
+    """Parse TOML, INI/CFG, or YAML/ENV config files locally."""
+    ext = path.suffix.lower().lstrip(".")
+    raw = path.read_text(encoding="utf-8", errors="ignore")
+    if ext == "toml":
+        import tomllib
+        return "toml", tomllib.loads(raw)
+    if ext in ("ini", "cfg", "conf"):
+        import configparser
+        cp = configparser.ConfigParser()
+        cp.read_string(raw)
+        return "ini", {sec: dict(cp.items(sec)) for sec in cp.sections()}
+    if ext in ("yaml", "yml"):
+        try:
+            import yaml  # type: ignore
+            return "yaml", yaml.safe_load(raw)
+        except ImportError:
+            parsed = {}
+            for line in raw.splitlines():
+                s = line.strip()
+                if s and not s.startswith("#") and ":" in s:
+                    k, v = s.split(":", 1)
+                    parsed[k.strip()] = v.strip()
+            return "yaml", parsed
+    env_map = {}
+    for line in raw.splitlines():
+        s = line.strip()
+        if s and not s.startswith("#") and "=" in s:
+            k, v = s.split("=", 1)
+            env_map[k.strip()] = v.strip().strip('"').strip("'")
+    return "env", env_map
+
+
+def _process_config(path: Path, action: str, params: dict, speak=None) -> str:
+    action = action or "validate"
+    try:
+        fmt, data = _parse_config_file(path)
+    except Exception as e:
+        return f"Invalid {path.suffix} config: {e}"
+
+    if action == "validate":
+        keys = list(data.keys()) if isinstance(data, dict) else []
+        return f"Valid {fmt.upper()} config ({len(keys)} top-level keys): {', '.join(keys[:12])}"
+    if action == "to_json":
+        out = _output_path(path, "converted", ".json")
+        out.write_text(json.dumps(data, indent=2, default=str, ensure_ascii=False), encoding="utf-8")
+        return f"Converted {fmt.upper()} to JSON: {out.name}"
+    raw = json.dumps(data, indent=2, default=str, ensure_ascii=False)[:10000]
+    if action == "extract_text":
+        return raw[:2000]
+    return _ai_or_offline(f"{params.get('instruction') or action} this {fmt.upper()} config:\n\n{raw}", raw)
+
+
+def _process_notebook(path: Path, action: str, params: dict, speak=None) -> str:
+    action = action or "summarize"
+    try:
+        nb = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as e:
+        return f"Invalid Jupyter notebook: {e}"
+
+    cells = nb.get("cells", [])
+    code_cells = ["".join(c.get("source", [])) for c in cells if c.get("cell_type") == "code"]
+    md_cells = ["".join(c.get("source", [])) for c in cells if c.get("cell_type") == "markdown"]
+    if action == "info":
+        lang = (nb.get("metadata", {}).get("kernelspec", {}) or {}).get("language", "python")
+        return f"Notebook: {len(cells)} cells ({len(code_cells)} code, {len(md_cells)} markdown), kernel={lang}"
+    if action == "extract_code":
+        out = _output_path(path, "code", ".py")
+        out.write_text("\n\n# %%\n".join(code_cells), encoding="utf-8")
+        return f"Extracted {len(code_cells)} code cells. Saved: {out.name}"
+    combined = "\n\n".join(md_cells + code_cells)
+    if action == "extract_text":
+        out = _output_path(path, "text", ".txt")
+        out.write_text(combined, encoding="utf-8")
+        return f"Extracted notebook text. Saved: {out.name}"
+    return _ai_or_offline(f"{params.get('instruction') or action} this Jupyter notebook:\n\n{combined[:20000]}", combined)
+
+
+def _strip_html_text(raw_html: str) -> tuple[str, list[str]]:
+    from html.parser import HTMLParser
+    class _H(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self._skip = False
+            self.parts: list[str] = []
+            self.links: list[str] = []
+        def handle_starttag(self, tag, attrs):
+            if tag in ("script", "style"):
+                self._skip = True
+            if tag == "a":
+                for k, v in attrs:
+                    if k == "href" and v:
+                        self.links.append(v)
+        def handle_endtag(self, tag):
+            if tag in ("script", "style"):
+                self._skip = False
+        def handle_data(self, data):
+            if not self._skip and data.strip():
+                self.parts.append(data.strip())
+    p = _H()
+    p.feed(raw_html)
+    return "\n".join(p.parts), p.links
+
+
+def _process_html(path: Path, action: str, params: dict, speak=None) -> str:
+    action = action or "summarize"
+    raw = path.read_text(encoding="utf-8", errors="ignore")
+    text, links = _strip_html_text(raw)
+    if action == "links":
+        return f"Found {len(links)} links:\n" + "\n".join(links[:30]) if links else "No links found."
+    if action == "info":
+        return f"HTML: {len(text.split())} words, {len(links)} links, size: {_file_size_str(path)}"
+    if action == "extract_text":
+        out = _output_path(path, "text", ".txt")
+        out.write_text(text, encoding="utf-8")
+        return f"Text extracted from HTML. Saved: {out.name}"
+    return _ai_or_offline(f"{params.get('instruction') or action} this webpage:\n\n{text[:20000]}", text)
+
+
+def _process_subtitle(path: Path, action: str, params: dict, speak=None) -> str:
+    action = action or "summarize"
+    raw = path.read_text(encoding="utf-8", errors="ignore")
+    cleaned_lines = []
+    cue_count = 0
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or s.upper() == "WEBVTT" or re.fullmatch(r"\d+", s):
+            continue
+        if "-->" in s:
+            cue_count += 1
+            continue
+        cleaned_lines.append(re.sub(r"<[^>]+>", "", s))
+    transcript = "\n".join(cleaned_lines)
+    if action == "info":
+        return f"Subtitles: {cue_count} cues, {len(transcript.split())} words"
+    if action == "extract_text":
+        out = _output_path(path, "transcript", ".txt")
+        out.write_text(transcript, encoding="utf-8")
+        return f"Transcript extracted ({cue_count} cues). Saved: {out.name}"
+    return _ai_or_offline(f"{params.get('instruction') or action} this subtitle transcript:\n\n{transcript[:20000]}", transcript)
+
+
+def _process_email(path: Path, action: str, params: dict, speak=None) -> str:
+    import email
+    from email import policy
+    action = action or "summarize"
+    msg = email.message_from_bytes(path.read_bytes(), policy=policy.default)
+    headers = f"Subject: {msg.get('Subject', '')}\nFrom: {msg.get('From', '')}\nTo: {msg.get('To', '')}\nDate: {msg.get('Date', '')}"
+    bodies = []
+    attachments = []
+    for part in msg.walk():
+        disp = part.get_content_disposition()
+        if disp == "attachment":
+            attachments.append(part.get_filename() or "unnamed")
+        elif part.get_content_type() == "text/plain" and disp != "attachment":
+            bodies.append(part.get_content())
+    body = "\n".join(str(b) for b in bodies).strip()
+    if action == "info":
+        return f"{headers}\nAttachments ({len(attachments)}): {', '.join(attachments) or 'none'}"
+    if action == "extract_text":
+        return f"{headers}\n\n{body[:2000]}"
+    full = f"{headers}\nAttachments: {', '.join(attachments) or 'none'}\n\n{body}"
+    return _ai_or_offline(f"{params.get('instruction') or action} this email:\n\n{full[:20000]}", full)
+
+
+def _process_calendar(path: Path, action: str, params: dict, speak=None) -> str:
+    action = action or "list"
+    raw = path.read_text(encoding="utf-8", errors="ignore")
+    events = []
+    cur: dict[str, str] = {}
+    in_evt = False
+    for line in raw.splitlines():
+        s = line.strip()
+        if s == "BEGIN:VEVENT":
+            in_evt, cur = True, {}
+        elif s == "END:VEVENT" and in_evt:
+            events.append(cur)
+            in_evt = False
+        elif in_evt and ":" in s:
+            k, v = s.split(":", 1)
+            cur[k.split(";")[0].upper()] = v
+    if not events:
+        return "No calendar events found in ICS file."
+    lines = [
+        f"- {e.get('SUMMARY', 'Event')} | Start: {e.get('DTSTART', '?')} | End: {e.get('DTEND', '?')}"
+        + (f" @ {e['LOCATION']}" if e.get("LOCATION") else "")
+        for e in events[:30]
+    ]
+    text = "\n".join(lines)
+    if action in ("list", "info", "extract_text"):
+        return f"Calendar events ({len(events)}):\n{text}"
+    return _ai_or_offline(f"{params.get('instruction') or action} these calendar events:\n\n{text}", text)
+
+
+def _process_ebook(path: Path, action: str, params: dict, speak=None) -> str:
+    import zipfile
+    action = action or "summarize"
+    chapters = []
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            names = [n for n in sorted(zf.namelist()) if n.lower().endswith((".xhtml", ".html", ".htm"))]
+            for name in names[:60]:
+                raw = zf.read(name).decode("utf-8", errors="ignore")
+                txt, _ = _strip_html_text(raw)
+                if txt.strip():
+                    chapters.append(txt.strip())
+    except Exception as e:
+        return f"Could not read EPUB: {e}"
+    full = "\n\n".join(chapters)
+    if action == "info":
+        return f"EPUB: {len(chapters)} readable sections, {len(full.split())} words, size: {_file_size_str(path)}"
+    if action == "extract_text":
+        out = _output_path(path, "text", ".txt")
+        out.write_text(full, encoding="utf-8")
+        return f"Extracted EPUB text ({len(full.split())} words). Saved: {out.name}"
+    return _ai_or_offline(f"{params.get('instruction') or action} this ebook:\n\n{full[:25000]}", full)
+
+
+def _process_jsonl(path: Path, action: str, params: dict, speak=None) -> str:
+    action = action or "info"
+    records = []
+    errors = []
+    for idx, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+        s = line.strip()
+        if not s:
+            continue
+        try:
+            records.append(json.loads(s))
+        except Exception as e:
+            errors.append((idx, str(e)))
+    if action == "validate":
+        return f"JSONL: {len(records)} valid records, {len(errors)} invalid lines"
+    if action == "info":
+        return f"JSONL: {len(records)} records, size: {_file_size_str(path)}"
+    if action == "to_csv":
+        try:
+            import pandas as pd
+            df = pd.DataFrame(records)
+            out = _output_path(path, "converted", ".csv")
+            df.to_csv(out, index=False)
+            return f"Converted {len(records)} JSONL rows to CSV: {out.name}"
+        except Exception as e:
+            return f"JSONL to CSV failed: {e}"
+    preview = json.dumps(records[:15], indent=2, ensure_ascii=False)[:8000]
+    return _ai_or_offline(f"{params.get('instruction') or action} this JSONL dataset ({len(records)} rows):\n\n{preview}", preview)
+
+
+def _process_database(path: Path, action: str, params: dict, speak=None) -> str:
+    import sqlite3
+    action = action or "info"
+    uri = f"file:{path.resolve().as_posix()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+    except Exception:
+        conn = sqlite3.connect(str(path))
+    try:
+        cur = conn.cursor()
+        tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()]
+        if action in ("info", "tables"):
+            counts = []
+            for t in tables[:30]:
+                try:
+                    c = cur.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
+                except Exception:
+                    c = "?"
+                counts.append(f"{t} ({c} rows)")
+            return f"SQLite DB ({len(tables)} tables): " + (", ".join(counts) or "empty")
+        schemas = [r[0] or "" for r in cur.execute("SELECT sql FROM sqlite_master WHERE type='table' AND sql IS NOT NULL").fetchall()]
+        schema_txt = "\n\n".join(schemas)
+        if action == "schema":
+            return schema_txt[:4000] or "No table schema found."
+        return _ai_or_offline(f"{params.get('instruction') or action} this SQLite schema:\n\n{schema_txt[:15000]}", schema_txt)
+    finally:
+        conn.close()
+
+
 def _process_pptx(path: Path, action: str, params: dict, speak=None) -> str:
     action = action or "summarize"
 
@@ -1033,10 +1337,10 @@ def _process_pptx(path: Path, action: str, params: dict, speak=None) -> str:
             out.write_text(text, encoding="utf-8")
             return f"Text extracted. Saved: {out.name}"
         try:
-            model    = _gemini_client()
-            prompt   = f"{'Summarize' if action == 'summarize' else 'Analyze'} this presentation:\n{text[:30000]}"
-            response = model.generate_content(prompt)
-            return response.text.strip()
+            return _ai_or_offline(
+                f"{'Summarize' if action == 'summarize' else 'Analyze'} this presentation:\n{text[:30000]}",
+                text,
+            )
         except Exception as e:
             return f"AI processing failed: {e}"
 
@@ -1066,28 +1370,35 @@ def file_processor(parameters: dict, player=None, speak=None) -> str:
     if file_type == "unknown":
         try:
             content = path.read_text(encoding="utf-8", errors="ignore")[:10000]
-            model   = _gemini_client()
-            prompt  = f"File: {path.name}\nContent preview:\n{content}\n\nTask: {action or instruction or 'Describe what this file contains and what can be done with it.'}"
-            response = model.generate_content(prompt)
-            return response.text.strip()
+            prompt = f"File: {path.name}\nContent preview:\n{content}\n\nTask: {action or instruction or 'Describe what this file contains and what can be done with it.'}"
+            return _ai_or_offline(prompt, content)
         except Exception as e:
             return f"Unknown file type ({path.suffix}). Could not process: {e}"
 
     dispatch = {
-        "image":   _process_image,
-        "pdf":     _process_pdf,
-        "docx":    lambda p, a, pm, s: _process_text_doc(p, "docx", a, pm, s),
-        "text":    lambda p, a, pm, s: _process_text_doc(p, "text", a, pm, s),
-        "csv":     lambda p, a, pm, s: _process_data(p, "csv",   a, pm, s),
-        "excel":   lambda p, a, pm, s: _process_data(p, "excel", a, pm, s),
-        "json":    _process_json,
-        "xml":     lambda p, a, pm, s: _process_json(p, a, pm, s),  
-        "code":    _process_code,
-        "audio":   _process_audio,
-        "video":   _process_video,
-        "archive": _process_archive,
-        "design":  _process_design,
-        "pptx":    _process_pptx,
+        "image":    _process_image,
+        "pdf":      _process_pdf,
+        "docx":     lambda p, a, pm, s: _process_text_doc(p, "docx", a, pm, s),
+        "text":     lambda p, a, pm, s: _process_text_doc(p, "text", a, pm, s),
+        "csv":      lambda p, a, pm, s: _process_data(p, "csv",   a, pm, s),
+        "excel":    lambda p, a, pm, s: _process_data(p, "excel", a, pm, s),
+        "json":     _process_json,
+        "jsonl":    _process_jsonl,
+        "xml":      lambda p, a, pm, s: _process_json(p, a, pm, s),
+        "code":     _process_code,
+        "config":   _process_config,
+        "html":     _process_html,
+        "notebook": _process_notebook,
+        "subtitle": _process_subtitle,
+        "email":    _process_email,
+        "calendar": _process_calendar,
+        "ebook":    _process_ebook,
+        "database": _process_database,
+        "audio":    _process_audio,
+        "video":    _process_video,
+        "archive":  _process_archive,
+        "design":   _process_design,
+        "pptx":     _process_pptx,
     }
 
     handler = dispatch.get(file_type)
@@ -1106,7 +1417,7 @@ def file_processor(parameters: dict, player=None, speak=None) -> str:
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "file_processor",
-    "description": "Processes files the user selects. Supports images, documents, code, audio/video, archives (ZIP/TAR/7z/RAR), and design files (SVG/DXF/OBJ/STL/STEP/glTF/3MF). Archive extraction rejects unsafe paths, links, and overwrites. Design summaries are local and do not upload file contents.",
+    "description": "Processes files the user selects. Supports images, PDF, Word, text, CSV/Excel, JSON/JSONL/XML, YAML/TOML/INI/ENV configs, HTML, Jupyter notebooks (.ipynb), subtitles (.srt/.vtt), emails (.eml), calendars (.ics), ebooks (.epub), SQLite DBs (.sqlite/.db), code, audio/video, archives (ZIP/TAR/7z/RAR), PowerPoint, and CAD/3D design files.",
     "parameters": {
         "type": "OBJECT",
         "properties": {

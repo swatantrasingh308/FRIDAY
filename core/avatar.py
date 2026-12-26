@@ -151,6 +151,8 @@ class HoloAvatar:
         self._lids = 1.0
         self._brow_bias = 0.0
         self._glance = None
+        self._emotion = "calm"
+        self._emo_tilt = 0.0
 
         # Visemes
         self._v_open = 1.0
@@ -310,7 +312,11 @@ class HoloAvatar:
         self._expr += (self._expr_tgt - self._expr) * 0.075
 
         brow_t = 0.55 * self._amp_slow + 0.58 * self._expr + self._brow_bias
-        self._brow += (max(-0.4, min(1.2, brow_t)) - self._brow) * 0.20
+        emo_brow = {"happy_excited": 0.18, "urgent": 0.12, "frustrated": -0.22, "stressed": -0.15, "hesitant": 0.10}.get(self._emotion, 0.0)
+        self._brow += (max(-0.4, min(1.2, brow_t + emo_brow)) - self._brow) * 0.20
+        emo_tilt_tgt = {"happy_excited": 0.045, "hesitant": 0.06, "frustrated": -0.02}.get(self._emotion, 0.0)
+        self._emo_tilt += (emo_tilt_tgt - self._emo_tilt) * _rate(dt, 0.35)
+        self._pitch += self._emo_tilt * 0.35
 
         if thinking:
             if t >= self._bias_at:
@@ -379,6 +385,10 @@ class HoloAvatar:
         self._glance = (max(-1.0, min(1.0, float(dx))),
                         max(-1.0, min(1.0, float(dy))),
                         self._t + max(0.1, float(hold)))
+
+    def set_emotion(self, emotion: str) -> None:
+        """Couple holographic brow/tilt micro-expressions to live vocal emotion (#59)."""
+        self._emotion = str(emotion or "calm").strip().lower()
 
     # ── posing ──────────────────────────────────────────────────────────────
 

@@ -60,6 +60,13 @@ UPLOADS_DIR = _make_uploads_dir()
 
 def _get_gemini_key() -> str | None:
     try:
+        from memory.config_manager import get_gemini_key
+        k = get_gemini_key()
+        if k:
+            return k
+    except Exception:
+        pass
+    try:
         import json as _json
         with open(BASE_DIR / "config" / "api_keys.json", "r", encoding="utf-8") as f:
             return _json.load(f).get("gemini_api_key")
@@ -690,6 +697,26 @@ class DashboardServer:
             if self._wake_callback:
                 self._wake_callback()
             return JSONResponse({"ok": True})
+
+        @app.get("/api/clipboard")
+        async def get_clipboard_ep(req: Request):
+            if not _auth(req):
+                return JSONResponse({"error": "Unauthorized"}, status_code=401)
+            from core.clipboard_sync import get_clipboard_sync_hub
+            return JSONResponse({"ok": True, "items": get_clipboard_sync_hub().list_items(limit=12)})
+
+        @app.post("/api/clipboard")
+        async def post_clipboard_ep(req: Request):
+            if not _auth(req):
+                return JSONResponse({"error": "Unauthorized"}, status_code=401)
+            body = await req.json()
+            text = str(body.get("text") or "")
+            origin = str(body.get("origin") or "phone")
+            from core.clipboard_sync import get_clipboard_sync_hub
+            res = get_clipboard_sync_hub().push_text(text, origin=origin)
+            if res.get("ok") and not res.get("deduplicated"):
+                asyncio.create_task(self.broadcast({"type": "clipboard", "item": res["item"]}))
+            return JSONResponse(res)
 
         # ── Phone mic real-time audio → Gemini Live ──────────────────────────
 

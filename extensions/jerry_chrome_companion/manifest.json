@@ -1,18 +1,27 @@
 {
   "manifest_version": 3,
   "name": "JERRY Companion (DIMISI)",
-  "version": "1.0.0",
-  "description": "Smart tab switching, closed-tab recovery, and user-authorized Google Meet audio capture for JERRY.",
+  "version": "1.1.0",
+  "description": "Smart tab switching, closed-tab recovery, Google Meet audio capture, and armed Autonomous Interview Host assistance for JERRY.",
   "permissions": [
     "tabs",
     "sessions",
     "tabCapture",
     "offscreen",
     "nativeMessaging",
-    "activeTab"
+    "activeTab",
+    "alarms",
+    "storage"
   ],
   "optional_host_permissions": [
     "*://meet.google.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://meet.google.com/*"],
+      "js": ["content_meet.js"],
+      "run_at": "document_idle"
+    }
   ],
   "background": {
     "service_worker": "background.js"

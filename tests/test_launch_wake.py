@@ -192,6 +192,51 @@ class TestCustomWakeEngine(unittest.TestCase):
                 self.assertTrue(res["ok"], res)
                 self.assertTrue(Path(res["shortcut"]).is_file())
 
+    def test_unk_stripping_and_fuzzy_live_matching(self):
+        self.assertEqual(normalize_phrase("open jerry [unk]"), "open jerry")
+        eng = CustomWakeEngine()
+        eng.configure_atomic(
+            "Get Up Jerry Boy",
+            alternatives=["Open Jerry"],
+            sensitivity=1.0,
+            enabled=True,
+            load_backend=False,
+        )
+        # Strict mode ignores non-matching text
+        self.assertIsNone(eng.process_transcript("open chrome", now=10.0, fuzzy=True))
+        # Fuzzy live mode tolerates slight Vosk mishearing without hardcoded fallbacks
+        ev1 = eng.process_transcript("open gerry", now=20.0, fuzzy=True)
+        self.assertIsNotNone(ev1)
+        self.assertEqual(ev1.phrase, "open jerry")
+        ev2 = eng.process_transcript("get a jerry boy check cpu", now=30.0, fuzzy=True)
+        self.assertIsNotNone(ev2)
+        self.assertEqual(ev2.phrase, "get up jerry boy")
+        self.assertEqual(ev2.command, "check cpu")
+
+    def test_overlay_save_clears_active_test_mode(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QApplication
+        from ui_wake_settings import LaunchWakeOverlay
+
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+        with tempfile.TemporaryDirectory() as td, \
+             patch("ui_wake_settings.set_windows_startup", return_value={"ok": True}), \
+             patch("memory.config_manager.save_input_device"):
+            cfg_path = Path(td) / "api_keys.json"
+            cfg_path.write_text('{"gemini_api_key":"test-only"}', encoding="utf-8")
+            eng = CustomWakeEngine()
+            ov = LaunchWakeOverlay(cfg_path, wake_engine=eng)
+            ov._toggle_test()
+            self.assertTrue(eng.test_mode)
+            ov._phrase_edit.setText("Open Jerry")
+            ov._chk_wake.setChecked(True)
+            ov._save_and_apply()
+            self.assertFalse(eng.test_mode)
+            ov._close()
+            ov.close()
+
 
 if __name__ == "__main__":
     unittest.main()

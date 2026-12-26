@@ -30,9 +30,11 @@ from typing import Any
 import numpy as np
 from pydantic import BaseModel, Field
 
+from core.compression import compress_json, decompress_json
 from intelligence.embeddings import (
     EMBED_DIM, blob_to_vec, cosine_similarity, get_embedder, vec_to_blob,
 )
+from intelligence.neural_opt import batch_cosine_topk
 from intelligence.privacy import PrivacyManager
 from storage.database import IntelligenceDB
 
@@ -126,6 +128,9 @@ class ShortTermMemory:
         self.turns: deque[dict[str, Any]] = deque(maxlen=max_turns)
         self.recent_files: deque[str] = deque(maxlen=10)
         self.temp_instructions: list[str] = []
+        self.entities: dict[str, list[str]] = {
+            "files": [], "apps": [], "projects": [], "urls": [], "people": [],
+        }
         self.active_task: TaskFrame | None = None
         self.interrupted_tasks: deque[TaskFrame] = deque(maxlen=5)
         self.last_assistant_response: str = ""
@@ -134,8 +139,24 @@ class ShortTermMemory:
         self.last_strategy: str = "concise"
         self.last_intent: str = "general"
 
+    def update_entities(self, extracted: dict[str, Any] | None) -> None:
+        if not extracted:
+            return
+        with self._lock:
+            for src_key, dst_key in (("paths", "files"), ("apps", "apps"), ("urls", "urls")):
+                for val in extracted.get(src_key, []) or []:
+                    v = str(val).strip()
+                    if v:
+                        lst = self.entities.setdefault(dst_key, [])
+                        if v in lst:
+                            lst.remove(v)
+                        lst.insert(0, v)
+                        del lst[8:]
+            for f in self.entities.get("files", [])[:3]:
+                self.add_file(f)
+
     def record_user(self, text: str, interaction_id: str = "",
-                    intent: str = "general") -> None:
+                    intent: str = "general", entities: dict[str, Any] | None = None) -> None:
         with self._lock:
             now = time.time()
             self.turns.append({"role": "user", "text": text, "ts": now,
@@ -144,6 +165,8 @@ class ShortTermMemory:
             self.last_intent = intent
             if interaction_id:
                 self.last_interaction_id = interaction_id
+            if entities:
+                self.update_entities(entities)
 
             if self._is_followup(text) and self.active_task is not None:
                 self.active_task.steps.append(text)
@@ -212,6 +235,8 @@ class ShortTermMemory:
                 "active_objective": self.active_task.objective if self.active_task else "",
                 "active_steps": list(self.active_task.steps) if self.active_task else [],
                 "recent_files": list(self.recent_files)[:3],
+                "recent_apps": list(self.entities.get("apps", []))[:3],
+                "recent_urls": list(self._urls_snapshot()),
                 "last_response_excerpt": self.last_assistant_response[:240],
                 "temp_instructions": list(self.temp_instructions),
                 "interrupted_task": (
@@ -220,7 +245,10 @@ class ShortTermMemory:
             }
             return ctx
 
-    def summary_text(self, max_turns: int = 6) -> str:
+    def _urls_snapshot(self) -> list[str]:
+        return list(self.entities.get("urls", []))[:3]
+
+    def summary_text(self, max_turns: int = 8) -> str:
         with self._lock:
             lines: list[str] = []
             if self.active_task is not None:
@@ -228,7 +256,9 @@ class ShortTermMemory:
                 if len(self.active_task.steps) > 1:
                     lines.append("Follow-up steps: " + " -> ".join(self.active_task.steps[-4:]))
             if self.recent_files:
-                lines.append("Recent files: " + ", ".join(Path(f).name for f in list(self.recent_files)[:3]))
+                lines.append("Recent files: " + ", ".join(Path(f).name for f in list(self.recent_files)[:4]))
+            if self.entities.get("apps"):
+                lines.append("Recent apps: " + ", ".join(self.entities["apps"][:4]))
             if self.temp_instructions:
                 lines.append("Session instructions: " + "; ".join(self.temp_instructions[-3:]))
             if self.turns:
@@ -247,6 +277,7 @@ class ShortTermMemory:
             self.turns.clear()
             self.recent_files.clear()
             self.temp_instructions.clear()
+            self.entities = {"files": [], "apps": [], "projects": [], "urls": [], "people": []}
             self.active_task = None
             self.interrupted_tasks.clear()
             self.last_assistant_response = ""
@@ -637,4 +668,69 @@ class MemorySystem:
                 )
                 if res.get("saved") and res.get("action") == "created":
                     imported += 1
+        if imported:
+            return imported
         return imported
+
+    # ── Multi-Turn Compressed Thread Persistence ────────────────────────────
+
+    def save_session_thread(self, thread_id: str = "active", user_id: str = "default") -> bool:
+        if self.privacy.private_mode:
+            return False
+        turns = [
+            {
+                "role": t["role"],
+                "text": self.privacy.redact_secrets(str(t["text"]))[:400],
+                "intent": t.get("intent", ""),
+                "ts": t.get("ts", 0.0),
+            }
+            for t in list(self.short_term.turns)
+        ]
+        blob = compress_json(turns, level=6)
+        obj = self.short_term.active_task.objective if self.short_term.active_task else ""
+        ents = json.dumps(self.short_term.entities, ensure_ascii=False)
+        summary = self.short_term.summary_text(max_turns=6)[:1000]
+        self.db.execute(
+            "INSERT INTO session_threads(thread_id, user_id, summary, entities_json, "
+            "active_objective, compressed_turns_blob, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(thread_id) DO UPDATE SET summary=excluded.summary, "
+            "entities_json=excluded.entities_json, active_objective=excluded.active_objective, "
+            "compressed_turns_blob=excluded.compressed_turns_blob, updated_at=excluded.updated_at",
+            (thread_id, user_id, summary, ents, obj, blob, time.time()),
+        )
+        return True
+
+    def restore_session_thread(self, thread_id: str = "active", user_id: str = "default") -> int:
+        row = self.db.query_one(
+            "SELECT * FROM session_threads WHERE thread_id = ? AND user_id = ?",
+            (thread_id, user_id),
+        )
+        if row is None:
+            return 0
+        turns = decompress_json(row.get("compressed_turns_blob") or b"", default=[]) or []
+        with self.short_term._lock:
+            if not self.short_term.turns and isinstance(turns, list):
+                for t in turns[-16:]:
+                    if isinstance(t, dict) and t.get("text"):
+                        self.short_term.turns.append(t)
+                        role = t.get("role")
+                        if role == "user":
+                            self.short_term.last_user_message = str(t["text"])
+                            if t.get("intent"):
+                                self.short_term.last_intent = str(t["intent"])
+                        elif role == "assistant":
+                            self.short_term.last_assistant_response = str(t["text"])
+            try:
+                ents = json.loads(row.get("entities_json") or "{}")
+                if isinstance(ents, dict):
+                    for k, lst in ents.items():
+                        if isinstance(lst, list):
+                            self.short_term.entities[k] = list(lst)[:8]
+            except Exception:
+                pass
+            obj = (row.get("active_objective") or "").strip()
+            if obj and self.short_term.active_task is None:
+                self.short_term.active_task = TaskFrame(
+                    task_id=uuid.uuid4().hex[:10], objective=obj, steps=[obj],
+                )
+        return len(turns)

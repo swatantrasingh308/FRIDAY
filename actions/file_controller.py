@@ -480,6 +480,20 @@ def find_files(name: str = "", extension: str = "",
             if len(results) >= max_results:
                 break
 
+        if not results and (name or extension):
+            try:
+                from core.search_engine import search_workspace_files
+                q = f"{name} {extension}".strip()
+                hits = search_workspace_files(q, root=search_path, limit=max_results)
+                for h in hits:
+                    p = Path(h["path"])
+                    if extension and p.suffix.lower() != extension.lower():
+                        continue
+                    size = _format_size(p.stat().st_size) if p.exists() else "?"
+                    results.append(f"📄 {p.name} ({size}, score={h['score']}) — {p.parent}")
+            except Exception:
+                pass
+
         if not results:
             query = name or extension or "files"
             return f"No {query} found in {search_path.name}/"
@@ -711,6 +725,16 @@ def file_controller(
         elif action == "organize_desktop":
             return organize_desktop()
 
+        elif action == "organize_smart":
+            from core.file_organizer import organize_folder
+            target_dir = _resolve_path(path or "downloads")
+            res = organize_folder(target_dir, dry_run=bool(params.get("dry_run", False)))
+            return str(res)
+
+        elif action == "undo_organize":
+            from core.file_organizer import undo_last_organization
+            return str(undo_last_organization())
+
         elif action == "info":
             return get_file_info(path, name=name)
 
@@ -730,7 +754,7 @@ TOOL = {
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "list | create_file | create_folder | delete | move | copy | rename | read | write | find | largest | disk_usage | organize_desktop | info"
+                "description": "list | create_file | create_folder | delete | move | copy | rename | read | write | find | largest | disk_usage | organize_desktop | organize_smart | undo_organize | info"
             },
             "path": {
                 "type": "STRING",

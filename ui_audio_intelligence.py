@@ -17,11 +17,13 @@ from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QPlainTextEdit,
     QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
+import threading
 
 from core.audio_intelligence import (
     CaptureMode, ReplyMode, ReplySuggestion, TranscriptSegment,
     check_app_loopback_capability, get_audio_intelligence, list_output_loopback_devices,
 )
+from core.custom_wake import download_vosk_model, find_vosk_model
 from ui_theme import Theme, draw_angular_panel, heading_font, mono_font, qcol, ui_font
 
 
@@ -132,7 +134,9 @@ class PrivateSuggestionToast(QWidget):
 class AudioSourcesOverlay(QWidget):
     """Settings overlay for explicit Meet / App / System playback audio & reply modes."""
 
-    _OW, _OH = 740, 628
+    _OW, _OH = 740, 660
+    _dl_done_sig = pyqtSignal(bool, str)
+    _probe_done_sig = pyqtSignal(dict)
     closed = pyqtSignal()
 
     def __init__(self, engine=None, on_log=None, parent=None):
@@ -141,6 +145,8 @@ class AudioSourcesOverlay(QWidget):
         self._on_log = on_log
         self.setFixedSize(self._OW, self._OH)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self._dl_done_sig.connect(self._on_dl_done)
+        self._probe_done_sig.connect(self._on_probe_done)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 12, 18, 12)
@@ -218,6 +224,22 @@ class AudioSourcesOverlay(QWidget):
         self._lang_cb.setStyleSheet(self._combo_ss())
         c4.addWidget(self._lang_cb)
         row2.addLayout(c4, 1)
+
+        c5 = QVBoxLayout()
+        c5.addWidget(self._lbl("LIVE TRANSLATION"))
+        self._trans_cb = QComboBox()
+        self._trans_cb.addItem("Off", "")
+        self._trans_cb.addItem("Hindi", "hi")
+        self._trans_cb.addItem("English", "en")
+        self._trans_cb.addItem("Spanish", "es")
+        self._trans_cb.addItem("French", "fr")
+        self._trans_cb.addItem("German", "de")
+        self._trans_cb.addItem("Japanese", "ja")
+        self._trans_cb.addItem("Arabic", "ar")
+        self._trans_cb.setStyleSheet(self._combo_ss())
+        self._trans_cb.currentIndexChanged.connect(self._on_translation_changed)
+        c5.addWidget(self._trans_cb)
+        row2.addLayout(c5, 1)
         root.addLayout(row2)
 
         # Permission & Privacy checkboxes
@@ -243,6 +265,21 @@ class AudioSourcesOverlay(QWidget):
         self._dur_lbl.setStyleSheet(f"color: {Theme.TEXT_MED}; background: transparent;")
         mrow.addWidget(self._dur_lbl)
         root.addLayout(mrow)
+
+        # Model readiness + Download + Output Test row
+        mrow2 = QHBoxLayout()
+        mrow2.setSpacing(8)
+        self._model_lbl = QLabel("")
+        self._model_lbl.setFont(mono_font(8))
+        self._model_lbl.setStyleSheet(f"color: {Theme.GOLD}; background: transparent;")
+        mrow2.addWidget(self._model_lbl, 1)
+        self._btn_dl = self._btn("DOWNLOAD MODEL", Theme.CYAN, "rgba(8,36,52,220)")
+        self._btn_dl.clicked.connect(self._download_model)
+        self._btn_test_out = self._btn("TEST OUTPUT", Theme.GOLD, "rgba(62,42,8,220)")
+        self._btn_test_out.clicked.connect(self._test_output)
+        mrow2.addWidget(self._btn_dl)
+        mrow2.addWidget(self._btn_test_out)
+        root.addLayout(mrow2)
 
         # Start / Pause / Stop All Listening buttons
         brow = QHBoxLayout()
@@ -287,6 +324,7 @@ class AudioSourcesOverlay(QWidget):
         drow.addWidget(self._status_lbl)
         root.addLayout(drow)
 
+        self._refresh_model_status()
         self._tmr = QTimer(self)
         self._tmr.timeout.connect(self._refresh)
         self._tmr.start(250)
@@ -342,7 +380,19 @@ class AudioSourcesOverlay(QWidget):
             clean = d["name"].replace(" [Loopback]", "")
             self._dev_cb.addItem(f"{clean[:40]}{tag}", d["index"])
 
+    def _on_translation_changed(self) -> None:
+        tgt = str(self._trans_cb.currentData() or "")
+        self._eng.translation_target = tgt
+        try:
+            from memory.config_manager import save_translation_target
+            save_translation_target(tgt)
+        except Exception:
+            pass
+        if self._on_log:
+            self._on_log(f"SYS: Live audio translation set to {tgt or 'Off'}.")
+
     def _start(self) -> None:
+        self._eng.translation_target = str(self._trans_cb.currentData() or "")
         mode = CaptureMode(str(self._mode_cb.currentData()))
         rmode = ReplyMode(str(self._reply_cb.currentData()))
         d_idx = self._dev_cb.currentData()
@@ -386,11 +436,53 @@ class AudioSourcesOverlay(QWidget):
             self._status_lbl.setText("Draft copied to clipboard.")
 
     def append_caption(self, seg: TranscriptSegment) -> None:
-        self._ctx_box.appendPlainText(f"[{seg.label}] {seg.effective_text}")
+        line = f"[{seg.label}] {seg.effective_text}"
+        if getattr(seg, "translated_text", ""):
+            line += f"\n    [{seg.translation_lang}] {seg.translated_text}"
+        self._ctx_box.appendPlainText(line)
 
     def show_draft(self, sug: ReplySuggestion) -> None:
         self._draft_box.setPlainText(sug.suggestion)
         self._status_lbl.setText(f"Note: {sug.reason}")
+
+    def _refresh_model_status(self) -> None:
+        lang = str(self._lang_cb.currentData() or "auto")
+        probe_lang = "hi-IN" if lang == "hi" else ("en-IN" if lang == "hinglish" else "en-US")
+        mp = find_vosk_model(probe_lang)
+        self._model_lbl.setText(f"ASR model: {mp.name}" if mp else f"ASR model ({probe_lang}): NOT DOWNLOADED")
+
+    def _download_model(self) -> None:
+        lang = str(self._lang_cb.currentData() or "auto")
+        probe_lang = "hi-IN" if lang == "hi" else ("en-IN" if lang == "hinglish" else "en-US")
+        self._btn_dl.setEnabled(False)
+        self._model_lbl.setText(f"Downloading {probe_lang} Vosk model...")
+        threading.Thread(
+            target=lambda: self._dl_done_sig.emit(*download_vosk_model(probe_lang)),
+            daemon=True,
+        ).start()
+
+    def _on_dl_done(self, ok: bool, msg: str) -> None:
+        self._btn_dl.setEnabled(True)
+        self._status_lbl.setText(msg)
+        self._refresh_model_status()
+
+    def _test_output(self) -> None:
+        idx = self._dev_cb.currentData()
+        self._btn_test_out.setEnabled(False)
+        self._status_lbl.setText("Probing selected playback endpoint for 1.2s...")
+        threading.Thread(
+            target=lambda: self._probe_done_sig.emit(self._eng.test_loopback_endpoint(idx, 1.2)),
+            daemon=True,
+        ).start()
+
+    def _on_probe_done(self, res: dict) -> None:
+        self._btn_test_out.setEnabled(True)
+        if not res.get("ok"):
+            self._status_lbl.setText(f"Loopback error: {res.get('reason')}")
+        elif res.get("signal_detected"):
+            self._status_lbl.setText(f"Signal OK (peak RMS {res.get('rms_peak')}) on {res.get('device')}")
+        else:
+            self._status_lbl.setText("No signal on selected output (play audio to test).")
 
     def _refresh(self) -> None:
         snap = self._eng.status_snapshot()

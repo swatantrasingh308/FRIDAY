@@ -54,6 +54,22 @@ def _launch_linux(app_name: str) -> bool:
         return False
 
 
+def _is_self_app_target(app_name: str, intent_text: str) -> bool:
+    targets = {"jerry", "jarvis", "dimisi jerry"}
+    try:
+        from memory.config_manager import get_assistant_name
+        aname = (get_assistant_name() or "").strip().casefold()
+        if aname:
+            targets.add(aname)
+    except Exception:
+        pass
+    low_app = (app_name or "").strip().casefold()
+    low_int = (intent_text or "").strip().casefold()
+    if low_app in targets:
+        return True
+    return any(low_int == f"{v} {t}" or low_int == t for v in ("open", "show", "launch", "focus", "wake", "wake up", "kholo") for t in targets)
+
+
 def open_app(
     parameters=None,
     response=None,
@@ -68,6 +84,24 @@ def open_app(
     profile = str(params.get("profile", "") or "").strip()
     explicit_new = bool(params.get("new_instance", False))
     utterance_id = str(params.get("utterance_id", "") or "").strip()
+
+    if _is_self_app_target(app_name, intent_text) and not project and not tab_query:
+        if player is not None and hasattr(player, "activate_window"):
+            player.activate_window()
+            return "Jerry window is now open and active."
+        if _SYSTEM == "Windows":
+            from core.desktop_lifecycle import get_windows_desktop_dir, resolve_app_executable
+            lnk = get_windows_desktop_dir() / "Jerry.lnk"
+            try:
+                import os as _os
+                if lnk.is_file():
+                    _os.startfile(str(lnk))
+                    return "Opened Jerry via Desktop shortcut."
+                exe, args, cwd = resolve_app_executable()
+                subprocess.Popen([exe, args] if args else [exe], cwd=cwd)
+                return "Launched Jerry."
+            except Exception as e:
+                return f"Could not open Jerry: {e}"
 
     utterance = intent_text or (f"open {app_name}" if app_name else "")
     if not utterance:

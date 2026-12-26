@@ -31,7 +31,8 @@ def audio_assistant(parameters=None, response=None, player=None, session_memory=
         return f"Last detected question: {q}"
 
     if action == "summarize":
-        return eng.summarize_recent_context(seconds=60.0)
+        import json as _json
+        return _json.dumps(eng.summarize_meeting_structured(), indent=2)
 
     if action == "suggest_reply":
         q = eng.last_question()

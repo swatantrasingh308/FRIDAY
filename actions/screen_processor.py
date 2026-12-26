@@ -54,9 +54,8 @@ def _load_config() -> dict:
 
 def _save_config_key(key: str, value) -> None:
     try:
-        cfg = _load_config()
-        cfg[key] = value
-        _CONFIG_PATH.write_text(json.dumps(cfg, indent=4), encoding="utf-8")
+        from memory.config_manager import _patch_config
+        _patch_config(**{key: value})
     except Exception as e:
         print(f"[Vision] ⚠️  Could not save config key '{key}': {e}")
 
@@ -71,6 +70,19 @@ _JPEG_Q    = 82
 
 
 def _compress(img_bytes: bytes, source_format: str = "PNG") -> tuple[bytes, str]:
+    try:
+        from core.compression import compress_image_bytes
+        from memory.config_manager import get_media_resolution
+        res = get_media_resolution()
+        dims = {"low": (800, 450, 95, 72), "medium": (1280, 720, 180, 82), "high": (1920, 1080, 380, 88)}.get(
+            res, (1280, 720, 180, 82)
+        )
+        return compress_image_bytes(
+            img_bytes, max_width=dims[0], max_height=dims[1],
+            target_kb=dims[2], initial_quality=dims[3],
+        )
+    except Exception:
+        pass
     if not _PIL:
         return img_bytes, f"image/{source_format.lower()}"
 

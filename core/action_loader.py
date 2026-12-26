@@ -101,11 +101,33 @@ class ActionRegistry:
         if rec is None or not rec.valid:
             return f"Action '{name}' is not available."
         try:
-            return _call_handler(rec.handler, parameters, ctx or {}) or "Done."
+            from core.error_guard import format_actionable_error, get_circuit_breaker, preflight_tool
+            from core.tool_runtime import get_tool_runtime
+            breaker = get_circuit_breaker()
+            if breaker.is_open(f"action:{name}"):
+                return f"Tool '{name}' is temporarily paused due to repeated recent failures; try again shortly or use a local alternative."
+            repaired_params, block_msg = preflight_tool(name, parameters)
+            if block_msg:
+                return block_msg
+            rt = get_tool_runtime()
+            res, _ms, _hit = rt.run_timed(
+                name, repaired_params,
+                lambda: _call_handler(rec.handler, repaired_params, ctx or {}) or "Done.",
+            )
+            if res.lower().startswith(("tool '", "failed:", "error:")):
+                breaker.record_failure(f"action:{name}", res)
+            else:
+                breaker.record_success(f"action:{name}")
+            return res
         except Exception as e:
             self._logger(f"Action '{name}' crashed during run(): {e}")
             traceback.print_exc()
-            return f"Tool '{name}' failed: {e}"
+            try:
+                from core.error_guard import format_actionable_error, get_circuit_breaker
+                get_circuit_breaker().record_failure(f"action:{name}", str(e))
+                return format_actionable_error(name, e)
+            except Exception:
+                return f"Tool '{name}' failed: {e}"
 
 
 def _call_handler(fn: Callable, parameters: dict, ctx: dict) -> str:

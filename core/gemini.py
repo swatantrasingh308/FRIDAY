@@ -166,6 +166,11 @@ MIN_TIMEOUT_MS = 10_000
 
 _key_lock = threading.Lock()
 _cached_key: str | None = None
+_client_lock = threading.Lock()
+_client_pool: dict[tuple[str, int], object] = {}
+_resp_cache_lock = threading.Lock()
+_resp_cache: dict[str, tuple[float, object]] = {}
+_RESP_CACHE_MAX = 128
 
 # A rung that answered 429 is out of quota, and on the free tier it will stay
 # that way for a while. Retrying it on every single call is a wasted round trip
@@ -193,32 +198,48 @@ def _cooling(model: str) -> bool:
 
 
 def api_key(refresh: bool = False) -> str:
-    """The Gemini key from config/api_keys.json. Cached; never raises."""
+    """Resolve Gemini key via config_manager (keyring + DPAPI + api_keys.json + env)."""
     global _cached_key
     with _key_lock:
         if _cached_key is not None and not refresh:
             return _cached_key
+        resolved = ""
         try:
-            data = json.loads(_KEY_FILE.read_text(encoding="utf-8"))
-            _cached_key = str(data.get("gemini_api_key") or "")
+            from memory.config_manager import get_gemini_key
+            resolved = str(get_gemini_key() or "").strip()
         except Exception:
-            _cached_key = ""
+            resolved = ""
+        if not resolved:
+            try:
+                data = json.loads(_KEY_FILE.read_text(encoding="utf-8"))
+                resolved = str(data.get("gemini_api_key") or "").strip()
+            except Exception:
+                resolved = ""
+        _cached_key = resolved
         return _cached_key
 
 
 def client(timeout_ms: int = DEFAULT_TIMEOUT_MS, key: str = ""):
-    """A configured genai.Client with a deadline on it. Raises if there is no
-    key, because a caller that cannot work without one should say so."""
+    """A configured genai.Client with a deadline on it (reuses pooled clients for speed)."""
     from google import genai
     from google.genai import types as gtypes
 
-    key = key or api_key()
+    key = (key or api_key()).strip()
     if not key:
         raise RuntimeError("no Gemini API key is configured")
-    return genai.Client(
-        api_key=key,
-        http_options=gtypes.HttpOptions(timeout=max(MIN_TIMEOUT_MS, int(timeout_ms))),
-    )
+    bounded_ms = max(MIN_TIMEOUT_MS, int(timeout_ms))
+    pool_key = (key, bounded_ms)
+    with _client_lock:
+        cl = _client_pool.get(pool_key)
+        if cl is None:
+            cl = genai.Client(
+                api_key=key,
+                http_options=gtypes.HttpOptions(timeout=bounded_ms),
+            )
+            if len(_client_pool) >= 8:
+                _client_pool.clear()
+            _client_pool[pool_key] = cl
+        return cl
 
 
 class _Reply:
@@ -361,27 +382,55 @@ def _live_call(contents, config, timeout_ms: int, key: str):
     return _Reply(text) if text else None
 
 
+def _cache_key(contents, tier: str) -> str | None:
+    if not isinstance(contents, str):
+        return None
+    import hashlib
+    h = hashlib.blake2b(contents.encode("utf-8", errors="ignore"), digest_size=12).hexdigest()
+    return f"{tier}:{h}"
+
+
 def call(contents, tier: str = FAST, config=None,
-         timeout_ms: int = DEFAULT_TIMEOUT_MS, key: str = ""):
+         timeout_ms: int = DEFAULT_TIMEOUT_MS, key: str = "",
+         cache_ttl: float = 0.0, allow_offline_fallback: bool = True):
     """Run one generation, walking the ladder until one answers.
 
-    Returns the SDK's own response object, so callers that need more than the
-    text — grounding metadata, candidates, usage — still get it. Returns None
-    when every model on the ladder failed; the reason for each is printed, since
-    a silent None during a session nobody can debug is how the original problem
-    stayed hidden.
+    Supports optional TTL memoization (`cache_ttl > 0`) for string prompts and
+    optional local LLM fallback when offline mode is active or all cloud rungs fail.
     """
-    # `tier` is normally FAST or SMART. Anything else is taken to be an explicit
-    # model name — screen_agent lets the user pick one in its settings — and it
-    # is tried first, with the reasoning ladder behind it. So a user's choice is
-    # honoured, and a user's choice that is having an outage still degrades to
-    # something that answers instead of to nothing.
+    ck = _cache_key(contents, tier) if cache_ttl > 0 and config is None else None
+    if ck:
+        now_m = time.monotonic()
+        with _resp_cache_lock:
+            entry = _resp_cache.get(ck)
+            if entry and now_m < entry[0]:
+                return entry[1]
+
+    # Respect explicit offline mode before hitting cloud endpoints
+    try:
+        from memory.config_manager import get_offline_mode
+        if get_offline_mode() and allow_offline_fallback and isinstance(contents, str) and tier != SEARCH:
+            from core.offline_engine import offline_generate_text
+            off = offline_generate_text(contents)
+            if off:
+                return _Reply(off)
+    except Exception:
+        pass
+
     ladder = _LADDERS.get(tier)
     if ladder is None:
         ladder = (tier,) + tuple(m for m in _LADDERS[SMART] if m != tier)
 
     resolved_key = key or api_key()
     if not resolved_key:
+        if allow_offline_fallback and isinstance(contents, str) and tier != SEARCH:
+            try:
+                from core.offline_engine import offline_generate_text
+                off = offline_generate_text(contents)
+                if off:
+                    return _Reply(off)
+            except Exception:
+                pass
         print("[Gemini] no Gemini API key is configured")
         return None
 
@@ -392,6 +441,11 @@ def call(contents, tier: str = FAST, config=None,
             if model == LIVE:
                 reply = _live_call(contents, config, timeout_ms, resolved_key)
                 if reply is not None:
+                    if ck:
+                        with _resp_cache_lock:
+                            if len(_resp_cache) >= _RESP_CACHE_MAX:
+                                _resp_cache.clear()
+                            _resp_cache[ck] = (time.monotonic() + cache_ttl, reply)
                     return reply
                 raise RuntimeError("the Live turn came back empty")
             if cl is None:
@@ -399,7 +453,13 @@ def call(contents, tier: str = FAST, config=None,
             kwargs = {"model": model, "contents": contents}
             if config is not None:
                 kwargs["config"] = config
-            return cl.models.generate_content(**kwargs)
+            resp = cl.models.generate_content(**kwargs)
+            if ck and resp is not None:
+                with _resp_cache_lock:
+                    if len(_resp_cache) >= _RESP_CACHE_MAX:
+                        _resp_cache.clear()
+                    _resp_cache[ck] = (time.monotonic() + cache_ttl, resp)
+            return resp
         except Exception as e:
             msg = str(e)
             if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
@@ -408,6 +468,15 @@ def call(contents, tier: str = FAST, config=None,
                       f"{_COOLDOWN_SECONDS // 60} minutes")
             else:
                 print(f"[Gemini] {model}: {type(e).__name__}: {msg[:140]}")
+
+    if allow_offline_fallback and isinstance(contents, str) and tier != SEARCH:
+        try:
+            from core.offline_engine import offline_generate_text
+            off = offline_generate_text(contents)
+            if off:
+                return _Reply(off)
+        except Exception:
+            pass
     return None
 
 

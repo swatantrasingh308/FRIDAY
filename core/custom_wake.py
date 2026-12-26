@@ -54,6 +54,7 @@ MODELS_ROOT = _default_models_root()
 
 def normalize_phrase(phrase: str) -> str:
     s = unicodedata.normalize("NFKC", str(phrase or "")).casefold().strip()
+    s = re.sub(r"\[\s*unk\s*\]", " ", s, flags=re.IGNORECASE)
     s = re.sub(r"[^\w\s\u0900-\u097F]", " ", s, flags=re.UNICODE)
     return re.sub(r"\s+", " ", s).strip()
 
@@ -83,7 +84,54 @@ def validate_wake_phrase(phrase: str, language: str = "en-US") -> dict[str, Any]
     return {"valid": True, "normalized": norm, "error": "", "warnings": warnings}
 
 
-def segment_phrase_and_command(transcript: str, active_phrases: list[str]) -> tuple[bool, str, str]:
+def _fuzzy_window_match(
+    norm_t: str,
+    ordered_phrases: list[str],
+    sensitivity: float,
+) -> tuple[bool, str, str]:
+    """Optional phonetic/edit-similarity match for live Vosk speech variations
+    (e.g. 'open gerry' or 'get a jerry boy' for active phrase 'get up jerry boy').
+    Only matches against user-configured phrases, never hardcoded fallbacks."""
+    from difflib import SequenceMatcher
+
+    if sensitivity < 0.60:
+        return False, "", ""
+    t_words = norm_t.split()
+    if not t_words:
+        return False, "", ""
+
+    word_thresh = 0.72 if sensitivity >= 0.85 else 0.80
+    avg_thresh = 0.78 if sensitivity >= 0.85 else 0.85
+
+    for phrase in ordered_phrases:
+        p_words = phrase.split()
+        n = len(p_words)
+        if not p_words or len(t_words) < n:
+            continue
+        for start in range(len(t_words) - n + 1):
+            win = t_words[start : start + n]
+            scores = [SequenceMatcher(None, tw, pw).ratio() for tw, pw in zip(win, p_words)]
+            # Exact word check + close phonetic tolerance (e.g. gerry/jerry, boy/buoy)
+            if all(s >= word_thresh for s in scores) and (sum(scores) / n) >= avg_thresh:
+                trailing = " ".join(t_words[start + n :]).strip()
+                return True, phrase, trailing
+            # For 3+ word phrases, allow 1 short connector word mismatch ('up'->'a') if >=2 long words match strongly
+            if n >= 3:
+                strong = sum(1 for tw, pw, s in zip(win, p_words, scores) if s >= 0.82 and len(pw) >= 3)
+                content = sum(1 for pw in p_words if len(pw) >= 3)
+                if content >= 2 and strong >= content and (sum(scores) / n) >= 0.74:
+                    trailing = " ".join(t_words[start + n :]).strip()
+                    return True, phrase, trailing
+    return False, "", ""
+
+
+def segment_phrase_and_command(
+    transcript: str,
+    active_phrases: list[str],
+    *,
+    fuzzy: bool = False,
+    sensitivity: float = 0.65,
+) -> tuple[bool, str, str]:
     """Match an active wake phrase at the start/boundary of `transcript` and
     return `(matched, matched_phrase, trailing_command)`.
 
@@ -109,17 +157,44 @@ def segment_phrase_and_command(transcript: str, active_phrases: list[str]) -> tu
             matched_p = m.group(1).strip()
             trailing = (m.group(2) or "").strip()
             return True, matched_p, trailing
+    if fuzzy:
+        return _fuzzy_window_match(norm_t, ordered, sensitivity)
     return False, "", ""
 
 
+def _candidate_model_roots() -> list[Path]:
+    roots: list[Path] = [MODELS_ROOT]
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        roots.append(Path(local_app) / "DIMISI" / "JERRY" / "wake_models")
+    here = Path(__file__).resolve()
+    roots.append(here.parent.parent / "config" / "wake_models")
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        roots.extend([
+            exe_dir / "config" / "wake_models",
+            exe_dir.parent.parent / "config" / "wake_models",
+            exe_dir.parent.parent.parent / "config" / "wake_models",
+        ])
+    dedup: list[Path] = []
+    for r in roots:
+        if r not in dedup:
+            dedup.append(r)
+    return dedup
+
+
 def find_vosk_model(language: str = "en-US") -> Path | None:
-    """Locate an installed local Vosk model folder for the target locale."""
-    if not MODELS_ROOT.is_dir():
-        return None
+    """Locate an installed local Vosk model folder across app & repo roots."""
     lang = language.lower()
     want_hi = lang.startswith("hi")
     want_in = "en-in" in lang
-    candidates = [d for d in sorted(MODELS_ROOT.iterdir()) if d.is_dir() and (d / "conf").is_dir()]
+    candidates: list[Path] = []
+    for root in _candidate_model_roots():
+        if not root.is_dir():
+            continue
+        for d in sorted(root.iterdir()):
+            if d.is_dir() and (d / "conf").is_dir():
+                candidates.append(d)
     if not candidates:
         return None
     if want_hi:
@@ -225,6 +300,8 @@ class CustomWakeEngine:
         self._model = None
         self._recognizer = None
         self._model_path: Path | None = None
+        self._last_partial: str = ""
+        self._partial_stable_hits: int = 0
 
         # Test wizard state (3 attempts, in-memory only)
         self.test_mode: bool = False
@@ -333,12 +410,9 @@ class CustomWakeEngine:
                     try:
                         from vosk import KaldiRecognizer, Model  # type: ignore
                         new_model = self._model if self._model_path == mpath else Model(str(mpath))
-                        # Open-vocabulary + phrase grammar lets us reject unrelated speech cleanly
-                        grammar = json.dumps(
-                            [normalize_phrase(p) for p in new_phrases] + ["[unk]"],
-                            ensure_ascii=False,
-                        )
-                        new_rec = KaldiRecognizer(new_model, SAMPLE_RATE, grammar)
+                        # Open-vocabulary recognition avoids Vosk '[unk]' collapse on natural accents,
+                        # fast speech, and ambient noise while all_active_phrases() still filters strictly.
+                        new_rec = KaldiRecognizer(new_model, SAMPLE_RATE)
                         new_rec.SetWords(True)
                         new_model_path = mpath
                         backend_note = f"vosk_ready:{mpath.name}"
@@ -384,7 +458,7 @@ class CustomWakeEngine:
             self._set_status("Wake off")
 
     def process_transcript(self, text: str, now: float | None = None,
-                           activation_id: str = "") -> WakeEvent | None:
+                           activation_id: str = "", *, fuzzy: bool = False) -> WakeEvent | None:
         """Check a recognized local transcript against the active phrase(s).
         Used both by live Vosk output and deterministic unit tests."""
         ts = now if now is not None else time.monotonic()
@@ -393,7 +467,12 @@ class CustomWakeEngine:
                 return None
             if not self.test_mode and (ts - self._last_trigger_ts) < self.cooldown_sec:
                 return None
-            matched, phrase, cmd = segment_phrase_and_command(text, self.all_active_phrases())
+            matched, phrase, cmd = segment_phrase_and_command(
+                text,
+                self.all_active_phrases(),
+                fuzzy=fuzzy,
+                sensitivity=self.sensitivity,
+            )
             if not matched:
                 return None
             aid = activation_id or uuid.uuid4().hex[:10]
@@ -459,10 +538,39 @@ class CustomWakeEngine:
             return None
         try:
             if rec.AcceptWaveform(pcm_bytes):
+                self._last_partial = ""
+                self._partial_stable_hits = 0
                 res = json.loads(rec.Result() or "{}")
-                txt = str(res.get("text", "") or "").strip()
-                if txt and txt != "[unk]":
-                    return self.process_transcript(txt)
+                txt = normalize_phrase(str(res.get("text", "") or ""))
+                if txt:
+                    return self.process_transcript(txt, fuzzy=True)
+            else:
+                pres = json.loads(rec.PartialResult() or "{}")
+                ptxt = normalize_phrase(str(pres.get("partial", "") or ""))
+                if ptxt:
+                    if ptxt == self._last_partial:
+                        self._partial_stable_hits += 1
+                    else:
+                        self._last_partial = ptxt
+                        self._partial_stable_hits = 1
+                    stable_needed = 2 if self.sensitivity >= 0.85 else (3 if self.sensitivity >= 0.60 else 5)
+                    ok, _ph, _cmd = segment_phrase_and_command(
+                        ptxt, self.all_active_phrases(), fuzzy=True, sensitivity=self.sensitivity
+                    )
+                    # Standalone phrase triggers right away once stabilized; trailing command waits slightly longer
+                    # so normal pauses don't cut off the user's request on noisy microphones.
+                    req_hits = stable_needed if (ok and not _cmd) else (stable_needed + 4)
+                    if ok and self._partial_stable_hits >= req_hits:
+                        self._last_partial = ""
+                        self._partial_stable_hits = 0
+                        try:
+                            rec.Reset()
+                        except Exception:
+                            pass
+                        return self.process_transcript(ptxt, fuzzy=True)
+                else:
+                    self._last_partial = ""
+                    self._partial_stable_hits = 0
         except Exception:
             pass
         return None

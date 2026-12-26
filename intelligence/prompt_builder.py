@@ -96,6 +96,10 @@ class PromptOptimizer:
         profile: dict[str, Any] | None = None,
         explicit_override: str | None = None,
         language: str = "en",
+        nuance: dict[str, Any] | None = None,
+        context_summary: str = "",
+        voice_emotion: dict[str, Any] | None = None,
+        accent_info: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Build a concise, sanitized adaptive prompt addendum for the current turn."""
         tpl = self.active_template()
@@ -104,9 +108,22 @@ class PromptOptimizer:
         if explicit_override:
             guidance = f"EXPLICIT USER OVERRIDE FOR THIS TURN: {guidance}"
 
-        ctx_block = ""
+        ctx_bits: list[str] = []
         if short_term_summary:
-            ctx_block = f"\n[ACTIVE CONTEXT]\n{self.privacy.sanitize_untrusted(short_term_summary[:650])}\n"
+            ctx_bits.append(self.privacy.sanitize_untrusted(short_term_summary[:650]))
+        if context_summary:
+            ctx_bits.append("Extracted context: " + self.privacy.sanitize_untrusted(context_summary[:280]))
+        if nuance:
+            n_notes: list[str] = []
+            if nuance.get("negated_terms"):
+                n_notes.append("DO NOT do/include: " + ", ".join(nuance["negated_terms"][:5]))
+            if nuance.get("tone_hint") and nuance["tone_hint"] != "steady_neutral":
+                n_notes.append(f"User tone guidance: {nuance['tone_hint']}")
+            if nuance.get("conditionals"):
+                n_notes.append("Conditionals: " + "; ".join(nuance["conditionals"][:2]))
+            if n_notes:
+                ctx_bits.append(" | ".join(n_notes))
+        ctx_block = ("\n[ACTIVE CONTEXT]\n" + "\n".join(ctx_bits) + "\n") if ctx_bits else ""
 
         mem_block = ""
         if memories:
@@ -144,6 +161,15 @@ class PromptOptimizer:
             style_bits.append("Match user's Hinglish tone naturally.")
         elif language == "hi":
             style_bits.append("Respond clearly in Hindi.")
+        elif language == "ta" or (accent_info and accent_info.get("accent") == "ta-IN"):
+            style_bits.append("Respect user's Tamil/South-Indian linguistic cadence cleanly.")
+        if accent_info and accent_info.get("accent") and float(accent_info.get("confidence", 0)) >= 0.7:
+            style_bits.append(f"Detected locale/accent: {accent_info['accent']}.")
+        if voice_emotion and voice_emotion.get("emotion"):
+            emo = voice_emotion["emotion"]
+            tone_adv = voice_emotion.get("recommended_tone", "balanced")
+            if emo != "calm":
+                style_bits.append(f"Vocal emotion signal: {emo} → adapt delivery tone to '{tone_adv}'.")
         style_block = ("\n[USER STYLE PROFILE]\n" + "\n".join(style_bits) + "\n") if style_bits else ""
 
         rendered = tpl["template_text"].format(

@@ -55,6 +55,13 @@ def _get_os() -> str:
 
 
 def _get_api_key() -> str:
+    try:
+        from memory.config_manager import get_gemini_key
+        k = get_gemini_key()
+        if k:
+            return k
+    except Exception:
+        pass
     return _load_config().get("gemini_api_key", "")
 
 _SAFE_SCREENSHOT_ROOTS = (
@@ -144,7 +151,14 @@ def _random_data(data_type: str) -> str:
     return f"random_{data_type}_{random.randint(1000, 9999)}"
 
 def _user_profile() -> dict:
-    """Read identity fields from long-term memory."""
+    """Read identity fields from canonical long-term memory (safe across source & EXE)."""
+    try:
+        from memory.memory_manager import load_memory
+        data = load_memory()
+        identity = data.get("identity", {})
+        return {k: v.get("value", "") if isinstance(v, dict) else str(v) for k, v in identity.items()}
+    except Exception:
+        pass
     try:
         if _MEMORY_PATH.exists():
             data     = json.loads(_MEMORY_PATH.read_text(encoding="utf-8"))
@@ -263,6 +277,27 @@ def _focus_window(title: str) -> str:
     os_name = _get_os()
 
     if os_name == "windows":
+        try:
+            from core.smart_switcher import get_smart_switcher
+            sw = get_smart_switcher()
+            wins = sw.tracker.refresh()
+            low_q = title.casefold()
+            matched = [w for w in wins if low_q in (w.title or "").casefold() or low_q in (w.app_id or "").casefold()]
+            if matched:
+                res = sw._activate_record(matched[0])
+                if res.ok:
+                    return f"Focused window: {matched[0].title or matched[0].app_id}"
+                if res.status == "FOCUS_BLOCKED":
+                    try:
+                        from memory.config_manager import get_allow_taskbar_mouse_control
+                        if get_allow_taskbar_mouse_control():
+                            clk = sw.tracker.backend.click_taskbar_button(title, allow_cursor=True)
+                            if clk.get("ok"):
+                                return f"Switched via taskbar click: {clk['clicked']} at {clk['coords']}"
+                    except Exception:
+                        pass
+        except Exception:
+            pass
         try:
             import pygetwindow
 
@@ -687,6 +722,30 @@ def computer_control(
                 params.get("control_name", ""),
             )
 
+        if action == "taskbar_list":
+            from core.smart_switcher import get_smart_switcher
+            btns = get_smart_switcher().tracker.backend.list_taskbar_buttons()
+            if not btns:
+                return "No visible taskbar application buttons found (taskbar may be hidden)."
+            return "Taskbar icons:\n" + "\n".join(
+                f"- {b['name']} @ ({b['cx']}, {b['cy']})" for b in btns[:30]
+            )
+
+        if action == "taskbar_click":
+            from core.smart_switcher import get_smart_switcher
+            from memory.config_manager import get_allow_taskbar_mouse_control
+            allow_cur = get_allow_taskbar_mouse_control()
+            q = params.get("title") or params.get("text") or params.get("description") or ""
+            sw = get_smart_switcher()
+            res = sw.tracker.backend.click_taskbar_button(q, allow_cursor=allow_cur)
+            if res.get("ok"):
+                return f"Clicked taskbar icon '{res['clicked']}' at {res['coords']}."
+            # Fall back to SmartSwitcher window activation if taskbar icon is grouped/hidden
+            sw_res = sw.execute(f"open {q}")
+            if sw_res.ok:
+                return sw_res.message
+            return f"Taskbar click failed ({res.get('reason')}). Note: Elevated (Admin) windows require running JERRY as Administrator due to Windows UIPI."
+
         if action == "random_data":
             dt     = params.get("type", "name")
             result = _random_data(dt)
@@ -712,13 +771,13 @@ def computer_control(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "computer_control",
-    "description": "Control the desktop and manage application windows. Can list/focus windows, inspect Windows installer/dialog controls, and click named buttons or controls.",
+    "description": "Control the desktop and manage application windows. Can list/focus windows, inspect Windows installer/dialog controls, list or simulate mouse clicks on taskbar icons, and click named controls.",
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "type | smart_type | click | double_click | right_click | hotkey | press | scroll | move | copy | paste | screenshot | wait | clear_field | focus_window | list_windows | window_controls | click_window_control | screen_find | screen_click | random_data | user_data"
+                "description": "type | smart_type | click | double_click | right_click | hotkey | press | scroll | move | copy | paste | screenshot | wait | clear_field | focus_window | list_windows | window_controls | click_window_control | taskbar_list | taskbar_click | screen_find | screen_click | random_data | user_data"
             },
             "text": {
                 "type": "STRING",

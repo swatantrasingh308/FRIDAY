@@ -170,11 +170,12 @@ def resolve_app_executable() -> tuple[str, str, str]:
         exe = Path(sys.executable).resolve()
         return str(exe), "--fullscreen", str(exe.parent)
 
-    # Check if a packaged dist/Jerry/Jerry.exe exists alongside the repo
+    # Check if a packaged dist/*/Jerry/Jerry.exe exists alongside the repo (preferring newest release dir)
     base = Path(__file__).resolve().parent.parent
-    dist_exe = base / "dist" / "Jerry" / "Jerry.exe"
-    if dist_exe.is_file():
-        return str(dist_exe), "--fullscreen", str(dist_exe.parent)
+    for dist_name in ("dist_v4", "dist_v3", "dist_v2", "dist", "dist_release"):
+        dist_exe = base / dist_name / "Jerry" / "Jerry.exe"
+        if dist_exe.is_file():
+            return str(dist_exe), "--fullscreen", str(dist_exe.parent)
 
     # Fallback: pythonw.exe (windowless!) launching main.py --fullscreen
     py_exe = Path(sys.executable)
@@ -298,6 +299,50 @@ def default_launch_wake_config() -> dict[str, Any]:
     }
 
 
+def _user_launch_wake_path() -> Path:
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        return Path(local_app) / "DIMISI" / "JERRY" / "launch_wake.json"
+    return Path.home() / ".jerry_launch_wake.json"
+
+
+def _candidate_repo_config() -> Path | None:
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        for cand in (
+            exe_dir / "config" / "api_keys.json",
+            exe_dir.parent.parent / "config" / "api_keys.json",
+            exe_dir.parent.parent.parent / "config" / "api_keys.json",
+        ):
+            if cand.is_file():
+                return cand
+    return None
+
+
+def resolve_launch_wake_config(config_path: Path) -> dict[str, Any]:
+    """Load persisted Launch & Voice Wake settings, bridging source and frozen EXE builds."""
+    cfg = default_launch_wake_config()
+    sources: list[Path] = []
+    repo_cfg = _candidate_repo_config()
+    if repo_cfg is not None:
+        sources.append(repo_cfg)
+    sources.append(config_path)
+    user_mirror = _user_launch_wake_path()
+    if user_mirror.is_file():
+        sources.append(user_mirror)
+    for src in sources:
+        if not src.is_file():
+            continue
+        try:
+            raw = json.loads(src.read_text(encoding="utf-8"))
+            saved = raw.get("launch_wake") if "launch_wake" in raw else (raw if src == user_mirror else None)
+            if isinstance(saved, dict):
+                cfg.update(saved)
+        except Exception:
+            pass
+    return cfg
+
+
 def load_launch_wake_config(config_path: Path) -> dict[str, Any]:
     cfg = default_launch_wake_config()
     if config_path.is_file():
@@ -319,10 +364,18 @@ def save_launch_wake_config(config_path: Path, updates: dict[str, Any]) -> dict[
             data = json.loads(config_path.read_text(encoding="utf-8"))
         except Exception:
             data = {}
-    cur = default_launch_wake_config()
-    if isinstance(data.get("launch_wake"), dict):
-        cur.update(data["launch_wake"])
+    is_app_cfg = "temp" not in str(config_path).casefold() and config_path.name == "api_keys.json"
+    cur = resolve_launch_wake_config(config_path) if is_app_cfg else load_launch_wake_config(config_path)
     cur.update(updates)
     data["launch_wake"] = cur
     config_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    # Sync app-level settings to %LOCALAPPDATA%\DIMISI\JERRY\launch_wake.json cleanly
+    # (skipped for isolated temp unit test paths)
+    if is_app_cfg:
+        try:
+            up = _user_launch_wake_path()
+            up.parent.mkdir(parents=True, exist_ok=True)
+            up.write_text(json.dumps(cur, indent=2, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
     return cur

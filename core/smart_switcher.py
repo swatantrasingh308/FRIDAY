@@ -502,7 +502,7 @@ class Win32WindowBackend:
                 win32gui.SetForegroundWindow(target)
             except Exception:
                 pass
-            time.sleep(0.06)
+            time.sleep(0.05)
 
             fg = int(win32gui.GetForegroundWindow() or 0)
             if fg == target or fg == hwnd or (modal and fg == modal):
@@ -514,17 +514,159 @@ class Win32WindowBackend:
                     "was_minimized": was_min,
                 }
 
+            # Fallback 2: attach Win32 foreground input thread cleanly (standard desktop apps)
+            try:
+                import win32process
+                user32 = ctypes.windll.user32
+                kernel32 = ctypes.windll.kernel32
+                cur_tid = kernel32.GetCurrentThreadId()
+                fg_tid = int(win32process.GetWindowThreadProcessId(fg)[0]) if fg else 0
+                tgt_tid = int(win32process.GetWindowThreadProcessId(target)[0])
+                att1 = bool(fg_tid and fg_tid != cur_tid and user32.AttachThreadInput(cur_tid, fg_tid, True))
+                att2 = bool(tgt_tid and tgt_tid != cur_tid and user32.AttachThreadInput(cur_tid, tgt_tid, True))
+                try:
+                    user32.BringWindowToTop(target)
+                    user32.SetWindowPos(target, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
+                    user32.SetWindowPos(target, -2, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
+                    win32gui.SetForegroundWindow(target)
+                finally:
+                    if att2:
+                        user32.AttachThreadInput(cur_tid, tgt_tid, False)
+                    if att1:
+                        user32.AttachThreadInput(cur_tid, fg_tid, False)
+                time.sleep(0.05)
+                fg2 = int(win32gui.GetForegroundWindow() or 0)
+                if fg2 == target or fg2 == hwnd or (modal and fg2 == modal):
+                    return {
+                        "ok": True,
+                        "status": "RESTORED" if was_min else "FOCUSED",
+                        "fg_hwnd": fg2,
+                        "modal_hwnd": modal,
+                        "was_minimized": was_min,
+                    }
+            except Exception:
+                pass
+
             # Windows denied SetForegroundWindow — flash taskbar, DO NOT launch duplicate!
             self.flash_taskbar(target)
+            elev = self.get_process_elevation_mismatch(target)
             return {
                 "ok": False,
                 "status": "FOCUS_BLOCKED",
                 "fg_hwnd": fg,
                 "modal_hwnd": modal,
                 "was_minimized": was_min,
+                "uipi_elevated": elev,
             }
         except Exception as e:
             return {"ok": False, "status": "FOCUS_BLOCKED", "error": str(e), "fg_hwnd": 0}
+
+    def get_process_elevation_mismatch(self, hwnd: int) -> bool:
+        """Return True if target window runs at higher integrity (Admin/UAC) than JERRY."""
+        if not self._is_win() or not hwnd:
+            return False
+        try:
+            import ctypes
+            from ctypes import wintypes
+            import win32process
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if not pid:
+                return False
+            # QueryProcessElevation via OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION = 0x1000)
+            hproc = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+            if not hproc:
+                # Access denied on PROCESS_QUERY_LIMITED_INFORMATION implies higher privilege/PPL
+                return True
+            try:
+                htok = wintypes.HANDLE()
+                if ctypes.windll.advapi32.OpenProcessToken(hproc, 0x0008, ctypes.byref(htok)):
+                    try:
+                        elev = wintypes.DWORD(0)
+                        cb = wintypes.DWORD(0)
+                        ctypes.windll.advapi32.GetTokenInformation(
+                            htok, 20, ctypes.byref(elev), ctypes.sizeof(elev), ctypes.byref(cb)
+                        )
+                        if elev.value and not ctypes.windll.shell32.IsUserAnAdmin():
+                            return True
+                    finally:
+                        ctypes.windll.kernel32.CloseHandle(htok)
+            finally:
+                ctypes.windll.kernel32.CloseHandle(hproc)
+        except Exception:
+            pass
+        return False
+
+    def list_taskbar_buttons(self) -> list[dict[str, Any]]:
+        """Enumerate visible Windows 11/10 taskbar buttons & bounding boxes via UIA."""
+        items: list[dict[str, Any]] = []
+        if not self._is_win():
+            return items
+        try:
+            from pywinauto import Desktop
+            trays = Desktop(backend="uia").windows(class_name="Shell_TrayWnd")
+            if not trays:
+                return items
+            tray = trays[0]
+            for ctrl in tray.descendants():
+                try:
+                    info = ctrl.element_info
+                    if info.control_type not in ("Button", "MenuItem"):
+                        continue
+                    name = (info.name or "").strip()
+                    if not name:
+                        continue
+                    rect = ctrl.rectangle()
+                    if rect.width() < 12 or rect.height() < 12:
+                        continue
+                    items.append({
+                        "name": name,
+                        "control_type": info.control_type,
+                        "left": int(rect.left),
+                        "top": int(rect.top),
+                        "right": int(rect.right),
+                        "bottom": int(rect.bottom),
+                        "cx": int((rect.left + rect.right) // 2),
+                        "cy": int((rect.top + rect.bottom) // 2),
+                    })
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return items
+
+    def click_taskbar_button(self, query: str, *, allow_cursor: bool = True) -> dict[str, Any]:
+        """Simulate mouse cursor move + left-click on a matching Windows taskbar icon."""
+        if not self._is_win():
+            return {"ok": False, "reason": "windows_only"}
+        if not allow_cursor:
+            return {"ok": False, "reason": "cursor_control_disabled"}
+        q = (query or "").strip().casefold()
+        if not q:
+            return {"ok": False, "reason": "empty_query"}
+        buttons = self.list_taskbar_buttons()
+        matches = [b for b in buttons if q in b["name"].casefold()]
+        if not matches:
+            return {"ok": False, "reason": f"No visible taskbar icon matches '{query}'.", "count": len(buttons)}
+        btn = matches[0]
+        cx, cy = btn["cx"], btn["cy"]
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            user32.SetCursorPos(cx, cy)
+            time.sleep(0.05)
+            # MOUSEEVENTF_LEFTDOWN (0x0002) + MOUSEEVENTF_LEFTUP (0x0004)
+            user32.mouse_event(0x0002, 0, 0, 0, 0)
+            time.sleep(0.03)
+            user32.mouse_event(0x0004, 0, 0, 0, 0)
+            time.sleep(0.08)
+            return {
+                "ok": True,
+                "clicked": btn["name"],
+                "coords": [cx, cy],
+                "fg_hwnd": self.get_foreground_hwnd(),
+            }
+        except Exception as e:
+            return {"ok": False, "reason": str(e)}
 
     def flash_taskbar(self, hwnd: int) -> None:
         if not self._is_win() or not hwnd:
@@ -588,10 +730,21 @@ class Win32WindowBackend:
         if not exe:
             return False
         try:
-            cmd = [exe] + list(extra_args or [])
+            args = list(extra_args or [])
+            # On Windows, .cmd/.bat shims (e.g. code.cmd) must run through cmd.exe /c
+            # (still strictly list-based — NO shell=True string injection!)
+            if self._is_win() and exe.lower().endswith((".cmd", ".bat")):
+                cmd = ["cmd.exe", "/c", exe] + args
+            else:
+                cmd = [exe] + args
             subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return True
-        except Exception:
+        except Exception as e:
+            try:
+                from core.logger import get_logger
+                get_logger("smart_switcher").warning("launch_new failed for %s: %s", aid, e)
+            except Exception:
+                pass
             return False
 
 

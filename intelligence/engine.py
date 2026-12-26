@@ -24,11 +24,15 @@ from typing import Any
 
 import numpy as np
 
+from intelligence.context_extractor import build_context_summary
 from intelligence.correction_engine import CorrectionEngine
 from intelligence.decision_engine import ActionSelector, AutonomyGate, IntentClassifier
 from intelligence.evaluator import EvaluationEngine
-from intelligence.learning_policy import LinUCBPolicy, encode_context
+from intelligence.learning_policy import STRATEGIES, LinUCBPolicy, encode_context
 from intelligence.memory_system import MemorySystem
+from intelligence.neural_opt import QuantizedMLP
+from intelligence.param_learner import ToolParameterLearner
+from intelligence.predictor import TaskPredictor
 from intelligence.privacy import PrivacyManager
 from intelligence.profile_manager import ProfileManager
 from intelligence.prompt_builder import PromptOptimizer
@@ -66,15 +70,44 @@ class AdaptiveIntelligence:
         self.prompts = PromptOptimizer(self.db, self.privacy)
         self.profiles = ProfileManager(self.db, self.privacy)
         self.evaluator = EvaluationEngine(self.db)
+        self.param_learner = ToolParameterLearner(self.db)
+        self.predictor = TaskPredictor(self.db)
+        self.neural_scorer = self._load_neural_scorer()
 
         if migrate_legacy and _DEFAULT_LEGACY_MEMORY.is_file():
             try:
                 self.memory.migrate_legacy_json(_DEFAULT_LEGACY_MEMORY, user_id=self.user_id)
             except Exception:
                 pass
+        try:
+            self.memory.restore_session_thread(user_id=self.user_id)
+        except Exception:
+            pass
 
         if start_evaluator:
             self.evaluator.start_background(interval_sec=300.0)
+
+    def _load_neural_scorer(self) -> QuantizedMLP:
+        row = self.db.query_one("SELECT weights_blob FROM neural_weights WHERE model_key = 'strategy_mlp'")
+        if row and row.get("weights_blob"):
+            try:
+                return QuantizedMLP.from_compressed(row["weights_blob"])
+            except Exception:
+                pass
+        return QuantizedMLP(in_dim=12, hidden_dim=24, out_dim=len(STRATEGIES))
+
+    def _save_neural_scorer(self) -> None:
+        try:
+            rep = self.neural_scorer.quantization_report()
+            self.db.execute(
+                "INSERT INTO neural_weights(model_key, weights_blob, quant_scale, metrics_json, updated_at) "
+                "VALUES('strategy_mlp', ?, 1.0, ?, ?) "
+                "ON CONFLICT(model_key) DO UPDATE SET weights_blob=excluded.weights_blob, "
+                "metrics_json=excluded.metrics_json, updated_at=excluded.updated_at",
+                (self.neural_scorer.serialize_compressed(), json.dumps(rep), time.time()),
+            )
+        except Exception:
+            pass
 
     # ── Turn Preparation Pipeline ───────────────────────────────────────────
 
@@ -91,11 +124,22 @@ class AdaptiveIntelligence:
         if not raw_text:
             return {"interaction_id": "", "intent": "general", "strategy": "concise", "prompt_addendum": ""}
 
-        # 1. Intent + language + multi-step + explicit override detection
+        # 1. Intent + language + multi-step + explicit override + nuance + accent/emotion detection
         ic = self.intents.classify(raw_text)
         intent = ic["primary"]
         lang = ic["language"]
+        nuance = ic.get("nuance", {})
         explicit_override = ic.get("explicit_style_override")
+        ctx_extracted = build_context_summary(raw_text, extra_files=list(self.memory.short_term.recent_files))
+        try:
+            from core.audio_features import detect_accent, detect_voice_emotion
+            accent_info = detect_accent(raw_text)
+            emotion_info = detect_voice_emotion(text=raw_text)
+        except Exception:
+            accent_info, emotion_info = {}, {}
+
+        # Passively extract standing preferences ("always use pdf", "prefer concise")
+        learned_prefs = self.profiles.extract_preferences_from_text(raw_text, user_id=uid)
 
         # 2. Check if user is correcting the previous response
         corr_info = self.corrections.detect_correction(raw_text)
@@ -173,17 +217,24 @@ class AdaptiveIntelligence:
         # 7. Dynamic adaptive prompt addendum
         prompt_info = self.prompts.build_adaptive_context(
             strategy=strategy,
-            short_term_summary=self.memory.short_term.summary_text(max_turns=6),
+            short_term_summary=self.memory.short_term.summary_text(max_turns=8),
             memories=memories,
             corrections=applicable_corrs,
             profile=profile,
             explicit_override=explicit_override,
             language=lang,
+            nuance=nuance,
+            context_summary=ctx_extracted.get("summary", ""),
+            voice_emotion=emotion_info,
+            accent_info=accent_info,
         )
 
         # 8. Persist interaction record (unless private mode)
         interaction_id = uuid.uuid4().hex[:14]
-        self.memory.short_term.record_user(raw_text, interaction_id=interaction_id, intent=intent)
+        self.memory.short_term.record_user(
+            raw_text, interaction_id=interaction_id, intent=intent,
+            entities=ctx_extracted.get("entities"),
+        )
         if not self.privacy.private_mode:
             safe_txt = self.privacy.redact_secrets(raw_text)[:800]
             self.db.execute(
@@ -201,6 +252,9 @@ class AdaptiveIntelligence:
             "all_intents": ic["all"],
             "steps": ic["steps"],
             "language": lang,
+            "nuance": nuance,
+            "context_extracted": ctx_extracted,
+            "learned_preferences": learned_prefs,
             "strategy": strategy,
             "strategy_reason": sel["reason"],
             "explicit_override": explicit_override,
@@ -251,6 +305,10 @@ class AdaptiveIntelligence:
                 "WHERE interaction_id=?",
                 (safe_out, json.dumps(tool_results or []), tool_ok, latency_ms, interaction_id),
             )
+            try:
+                self.memory.save_session_thread(user_id=uid)
+            except Exception:
+                pass
         return verification
 
     def record_tool_outcome(
@@ -260,8 +318,9 @@ class AdaptiveIntelligence:
         intent: str = "",
         latency_ms: float = 0.0,
         user_id: str | None = None,
+        params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Verify tool output honestly and update action stats + episodic memory."""
+        """Verify tool output honestly and update action stats, param stats & episodic memory."""
         uid = user_id or self.user_id
         it = intent or self.memory.short_term.last_intent or "general"
         ver = self.actions.verify_tool_result(tool_name, result_text)
@@ -269,6 +328,8 @@ class AdaptiveIntelligence:
         if not self.privacy.private_mode:
             if not ver["pending_confirmation"]:
                 self.actions.record_outcome(tool_name, it, ok=ver["ok"], latency_ms=latency_ms)
+                if params:
+                    self.param_learner.record(tool_name, it, params, ok=ver["ok"], latency_ms=latency_ms)
                 self.memory.record_episode(
                     task_type=it,
                     summary=f"Tool {tool_name}",
@@ -288,6 +349,20 @@ class AdaptiveIntelligence:
                     source_key=f"tool:{iid}:{tool_name}:{int(ver['ok'])}",
                 )
         return ver
+
+    def suggest_next_tasks(self, system_snapshot: dict[str, Any] | None = None, limit: int = 4) -> list[dict[str, Any]]:
+        eps = self.memory.recent_episodes(user_id=self.user_id, limit=1)
+        last_tool = eps[0]["attempted"] if eps else ""
+        last_status = eps[0]["status"] if eps else ""
+        return self.predictor.predict(
+            last_intent=self.memory.short_term.last_intent,
+            last_tool=last_tool,
+            last_status=last_status,
+            recent_files=list(self.memory.short_term.recent_files),
+            system_snapshot=system_snapshot,
+            user_id=self.user_id,
+            limit=limit,
+        )
 
     # ── Explicit & Implicit Feedback / Policy Learning ──────────────────────
 
@@ -340,6 +415,13 @@ class AdaptiveIntelligence:
             return rew
 
         pol_upd = self.policy.update(strategy, ctx_vec, rew["normalized"])
+        if strategy in STRATEGIES:
+            try:
+                self.neural_scorer.train_step(ctx_vec, STRATEGIES.index(strategy), rew["normalized"])
+                if self.neural_scorer._step % 5 == 0:
+                    self._save_neural_scorer()
+            except Exception:
+                pass
         self.prompts.record_outcome(tpl_id, positive=(rew["raw_value"] > 0))
         if rew["raw_value"] >= 4.0:
             self.profiles.update_inferred_style(intent, strategy, user_id=uid)
@@ -382,6 +464,7 @@ class AdaptiveIntelligence:
         rep["autonomy_level"] = self.autonomy.level
         rep["policy_versions"] = self.policy.list_versions(limit=8)
         rep["regression"] = self.policy.detect_regression()
+        rep["neural_quantization"] = self.neural_scorer.quantization_report()
         return rep
 
     def export_user_data(self, user_id: str | None = None) -> dict[str, Any]:

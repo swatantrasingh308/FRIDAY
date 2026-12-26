@@ -66,9 +66,12 @@ try:
 except Exception:
     CustomWakeEngine = None
 try:
-    from core.desktop_lifecycle import load_launch_wake_config, save_launch_wake_config
+    from core.desktop_lifecycle import (
+        load_launch_wake_config, resolve_launch_wake_config, save_launch_wake_config,
+    )
 except Exception:
     load_launch_wake_config = None
+    resolve_launch_wake_config = None
     save_launch_wake_config = None
 
 
@@ -582,6 +585,12 @@ class HudCanvas(QWidget):
         if self._avatar is not None:
             self._avatar.reduced_effects = self._reduced_effects
         self.update()
+
+    def set_hud_interval(self, interval_ms: int) -> None:
+        ms = max(12, min(80, int(interval_ms)))
+        if hasattr(self, "_tmr") and self._tmr is not None:
+            if self._tmr.interval() != ms:
+                self._tmr.setInterval(ms)
 
     def _get_bg_pixmap(self, W: int, H: int) -> QPixmap | None:
         if self._bg_raw is None:
@@ -1361,6 +1370,7 @@ class FileDropZone(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(126)
         self._current_file: str | None = None
+        self._files: list[str] = []
         self._hovering  = False
         self._drag_over = False
         self._dash_offset = 0.0
@@ -1400,9 +1410,10 @@ class FileDropZone(QWidget):
         self._drag_over = False
         urls = e.mimeData().urls()
         if urls:
-            path = urls[0].toLocalFile()
-            if Path(path).is_file():
-                self._set_file(path)
+            valid = [u.toLocalFile() for u in urls if u.isLocalFile() and Path(u.toLocalFile()).is_file()]
+            if valid:
+                self._files = valid
+                self._set_file(valid[-1])
         self._canvas.update()
 
     def mousePressEvent(self, e):
@@ -1418,29 +1429,39 @@ class FileDropZone(QWidget):
     def current_file(self) -> str | None:
         return self._current_file
 
+    def current_files(self) -> list[str]:
+        if self._files:
+            return list(self._files)
+        return [self._current_file] if self._current_file else []
+
     def clear_file(self):
         self._current_file = None
+        self._files = []
         self._upload_progress = 0.0
         self._prog_tmr.stop()
         self._canvas.update()
 
     def _browse(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Select a file for JERRY", str(Path.home()),
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Select file(s) for JERRY", str(Path.home()),
             "All Files (*.*);;"
             "Images (*.jpg *.jpeg *.png *.gif *.webp *.bmp *.svg);;"
-            "Documents (*.pdf *.docx *.txt *.md *.pptx);;"
-            "Data (*.csv *.xlsx *.json *.xml);;"
-            "Code (*.py *.js *.ts *.html *.css *.java *.cpp *.go);;"
+            "Documents (*.pdf *.docx *.txt *.md *.pptx *.epub *.html *.htm);;"
+            "Data & Config (*.csv *.xlsx *.json *.jsonl *.xml *.yaml *.yml *.toml *.ini *.sqlite *.db);;"
+            "Code & Notebooks (*.py *.js *.ts *.ipynb *.css *.java *.cpp *.go *.rs *.ps1 *.sh);;"
+            "Subtitles, Mail & Cal (*.srt *.vtt *.eml *.ics);;"
             "Audio (*.mp3 *.wav *.ogg *.m4a *.aac *.flac);;"
             "Video (*.mp4 *.avi *.mov *.mkv *.wmv *.webm);;"
             "Archives (*.zip *.rar *.tar *.gz *.7z)",
         )
-        if path:
-            self._set_file(path)
+        if paths:
+            self._files = list(paths)
+            self._set_file(paths[-1])
 
     def _set_file(self, path: str):
         self._current_file = path
+        if path and path not in self._files:
+            self._files.append(path)
         self._upload_progress = 0.12
         self._prog_tmr.start(24)
         self._canvas.update()
@@ -1582,9 +1603,11 @@ class _DropCanvas(QWidget):
 
         p.setFont(_mono_font(7))
         p.setPen(QPen(qcol(Theme.GREEN), 1))
+        extra_cnt = max(0, len(getattr(self._z, "_files", [])) - 1)
+        extra_tag = f" (+{extra_cnt} queued)" if extra_cnt else ""
         p.drawText(QRectF(tx, H * 0.22 + 20, tw, 15),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                   f"{ext_str}  •  {size_str}  •  {'READY' if self._z._upload_progress >= 1.0 else 'LOADING...'}")
+                   f"{ext_str}  •  {size_str}  •  {'READY' if self._z._upload_progress >= 1.0 else 'LOADING...'}{extra_tag}")
 
         p.setFont(_ui_font(7))
         p.setPen(QPen(qcol(Theme.TEXT_DIM), 1))
@@ -1724,9 +1747,10 @@ class SetupOverlay(QWidget):
 
         layout.addWidget(_lbl("GEMINI API KEY", 8, color=C.TEXT_DIM,
                                align=Qt.AlignmentFlag.AlignLeft))
+        key_row = QHBoxLayout(); key_row.setSpacing(6)
         self._key_input = QLineEdit()
         self._key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self._key_input.setPlaceholderText("AIza…")
+        self._key_input.setPlaceholderText("AIza… or AQ.… (saved permanently in Credential Manager)")
         self._key_input.setFont(QFont("Courier New", 10))
         self._key_input.setFixedHeight(32)
         self._key_input.setStyleSheet(f"""
@@ -1736,7 +1760,34 @@ class SetupOverlay(QWidget):
             }}
             QLineEdit:focus {{ border: 1px solid {C.PRI}; }}
         """)
-        layout.addWidget(self._key_input)
+        try:
+            from memory.config_manager import get_gemini_key
+            _existing = get_gemini_key() or ""
+            if _existing:
+                self._key_input.setText(_existing)
+        except Exception:
+            pass
+        key_row.addWidget(self._key_input, 1)
+
+        vis_btn = QPushButton("👁")
+        vis_btn.setFixedSize(32, 32)
+        vis_btn.setCheckable(True)
+        vis_btn.setToolTip("Show / hide API key")
+        vis_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        vis_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: #000d12; color: {C.TEXT_DIM};
+                border: 1px solid {C.BORDER}; border-radius: 3px;
+            }}
+            QPushButton:checked {{ color: {C.PRI}; border-color: {C.PRI}; }}
+        """)
+        vis_btn.toggled.connect(
+            lambda on: self._key_input.setEchoMode(
+                QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password
+            )
+        )
+        key_row.addWidget(vis_btn)
+        layout.addLayout(key_row)
         layout.addSpacing(12)
 
         sep2 = QFrame(); sep2.setFrameShape(QFrame.Shape.HLine)
@@ -1909,7 +1960,7 @@ class CustomizeOverlay(QWidget):
     """Floating overlay — change assistant name, user name, UI colour and voice."""
 
     saved = pyqtSignal(str, str, str, str)   # assistant_name, user_name, ui_color, voice
-    _OW, _OH = 400, 588
+    _OW, _OH = 410, 648
 
     def __init__(self, assistant_name="Jerry", user_name="",
                  ui_color=DEFAULT_UI_COLOR, voice="", parent=None):
@@ -1983,6 +2034,34 @@ class CustomizeOverlay(QWidget):
             voice_row.addWidget(b)
         lay.addLayout(voice_row)
         self._refresh_voice_btns()
+
+        # ── Voice Profile Presets (speed / tone / verbosity) ─────────────────
+        try:
+            from memory.config_manager import get_active_voice_profile_id, get_voice_profiles
+            self._voice_profiles = get_voice_profiles()
+            self._sel_profile_id = get_active_voice_profile_id()
+        except Exception:
+            self._voice_profiles = {}
+            self._sel_profile_id = "commander"
+
+        lay.addSpacing(3)
+        lay.addWidget(_lbl("VOICE PROFILE PRESET", 8, color=C.TEXT_DIM,
+                            align=Qt.AlignmentFlag.AlignLeft))
+        self._profile_btns: dict[str, QPushButton] = {}
+        prof_row = QHBoxLayout(); prof_row.setSpacing(4)
+        for pid in list(self._voice_profiles.keys())[:4]:
+            pcfg = self._voice_profiles[pid]
+            pb = QPushButton(pcfg.get("name", pid.title()))
+            pb.setCheckable(True)
+            pb.setFixedHeight(25)
+            pb.setFont(QFont("Courier New", 8, QFont.Weight.Bold))
+            pb.setCursor(Qt.CursorShape.PointingHandCursor)
+            pb.setToolTip(f"Tone: {pcfg.get('tone_style')} | Rate: {pcfg.get('speech_rate', 1.0)}x")
+            pb.clicked.connect(lambda _=False, p_id=pid: self._on_profile_pick(p_id))
+            self._profile_btns[pid] = pb
+            prof_row.addWidget(pb)
+        lay.addLayout(prof_row)
+        self._refresh_profile_btns()
 
         # ── UI colour — colour wheel ─────────────────────────────────────────
         lay.addSpacing(4)
@@ -2061,6 +2140,25 @@ class CustomizeOverlay(QWidget):
         self._sel_voice = name
         self._refresh_voice_btns()
 
+    def _on_profile_pick(self, profile_id: str):
+        self._sel_profile_id = profile_id
+        pcfg = self._voice_profiles.get(profile_id, {})
+        lv = pcfg.get("live_voice")
+        if lv and lv in self._voice_btns:
+            self._sel_voice = lv
+            self._refresh_voice_btns()
+        self._refresh_profile_btns()
+
+    def _refresh_profile_btns(self):
+        for pid, b in getattr(self, "_profile_btns", {}).items():
+            on = (pid == getattr(self, "_sel_profile_id", "commander"))
+            b.setChecked(on)
+            b.setStyleSheet(
+                f"QPushButton {{ background: {C.PRI_GHO}; color: {C.PRI}; border: 1px solid {C.PRI}; border-radius: 3px; }}"
+                if on else
+                f"QPushButton {{ background: transparent; color: {C.TEXT_MED}; border: 1px solid {C.BORDER}; border-radius: 3px; }}"
+            )
+
     def _refresh_voice_btns(self):
         """Highlight the selected voice pill; dim the rest."""
         for name, b in self._voice_btns.items():
@@ -2119,6 +2217,12 @@ class CustomizeOverlay(QWidget):
     def _save(self):
         name = self._name_input.text().strip() or "Jerry"
         user = self._user_input.text().strip()
+        try:
+            from memory.config_manager import set_active_voice_profile
+            if getattr(self, "_sel_profile_id", ""):
+                set_active_voice_profile(self._sel_profile_id)
+        except Exception:
+            pass
         self.saved.emit(name, user, self._sel_color or DEFAULT_UI_COLOR, self._sel_voice)
         self.hide()
 
@@ -3250,7 +3354,12 @@ class MainWindow(QMainWindow):
     _custom_wake_status_sig = pyqtSignal(str)               # wake engine status text
     _audio_caption_sig = pyqtSignal(object)                 # TranscriptSegment
     _audio_suggestion_sig = pyqtSignal(object)              # ReplySuggestion
+    _audio_status_sig = pyqtSignal(str)                     # Live audio status/disconnect
     _cancel_focus_sig = pyqtSignal()                        # Cancel pending focus steal
+    _hud_interval_sig = pyqtSignal(int)                     # Adaptive HUD FPS interval
+    _suggestions_sig  = pyqtSignal(list)                    # Predictive command suggestions
+    _activate_sig     = pyqtSignal()                        # Thread-safe bring window to front
+    _screen_watch_sig = pyqtSignal()                        # Thread-safe refresh of continuous screen button
 
     def __init__(self, face_path: str):
         super().__init__()
@@ -3283,14 +3392,21 @@ class MainWindow(QMainWindow):
         self._custom_wake_status_sig.connect(lambda _st: self._update_tray_tooltip())
         self._audio_caption_sig.connect(self._on_audio_caption_ui)
         self._audio_suggestion_sig.connect(self._on_audio_suggestion_ui)
+        self._audio_status_sig.connect(self._on_audio_status_ui)
         self._cancel_focus_sig.connect(self._cancel_pending_focus)
+        self._activate_sig.connect(self.activate_fullscreen)
+        self._screen_watch_sig.connect(self._refresh_screen_watch_btn)
+        self._win32_hooks = None
+        self._wake_timeout_tmr = QTimer(self)
+        self._wake_timeout_tmr.setSingleShot(True)
+        self._wake_timeout_tmr.timeout.connect(self._on_wake_command_timeout)
+        self._woke_from_background = False
         self._wake_engine = CustomWakeEngine(
             on_wake=self._on_custom_wake_signal,
             on_status=self._on_custom_wake_status,
         ) if CustomWakeEngine is not None else None
-        self._launch_wake_cfg = (
-            load_launch_wake_config(API_FILE) if load_launch_wake_config else {}
-        )
+        _cfg_fn = resolve_launch_wake_config or load_launch_wake_config
+        self._launch_wake_cfg = _cfg_fn(API_FILE) if _cfg_fn else {}
         # Smart Application Switcher + Chrome Companion Bridge + Live Audio Intelligence
         self._smart_switcher = None
         self._chrome_bridge = None
@@ -3313,12 +3429,29 @@ class MainWindow(QMainWindow):
             self._audio_intel = get_audio_intelligence()
             self._audio_intel._on_caption = lambda seg: self._audio_caption_sig.emit(seg)
             self._audio_intel._on_suggestion = lambda sug: self._audio_suggestion_sig.emit(sug)
-            self._chrome_bridge.set_meet_pcm_callback(
-                lambda raw, _meta: self._audio_intel.ingest_pcm(AudioStreamSource.MEET_TAB, raw, 16000, 1)
-            )
+            self._audio_intel._on_status = lambda txt, _snap: self._audio_status_sig.emit(str(txt))
+            def _on_meet_dom_event(dom_state: dict):
+                try:
+                    from core.meet_interview_host import get_meet_interview_host
+                    mh = get_meet_interview_host()
+                    if mh.active:
+                        mh.ingest_meet_dom_state(dom_state)
+                except Exception:
+                    pass
+            self._chrome_bridge.set_meet_dom_callback(_on_meet_dom_event)
+            def _on_meet_pcm_in(raw: bytes, _meta: dict):
+                self._audio_intel.ingest_pcm(AudioStreamSource.MEET_TAB, raw, 16000, 1)
+            self._chrome_bridge.set_meet_pcm_callback(_on_meet_pcm_in)
             self._suggestion_toast = PrivateSuggestionToast()
         except Exception as _ai_e:
             print(f"[AudioIntel/Switcher] init skipped: {_ai_e}")
+        # Win32 lock/sleep notifications + global Ctrl+Alt+S Stop-All hotkey
+        try:
+            from ui_lifecycle_win32 import Win32LifecycleHooks
+            self._win32_hooks = Win32LifecycleHooks(int(self.winId()))
+            self._win32_hooks.register()
+        except Exception:
+            self._win32_hooks = None
         self.setMinimumSize(_MIN_W, _MIN_H)
         screen = QApplication.primaryScreen().availableGeometry()
         # Size comfortably to fit 1366×768–4K + 100–150% Windows scaling cleanly
@@ -3343,8 +3476,11 @@ class MainWindow(QMainWindow):
         self.on_push_to_talk   = None   # callable: (enable: bool) -> str scope
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
         self.wake_get_state    = None   # callable: () -> dict {enabled, awake, ready}
+        self.on_custom_wake_triggered = None  # callable: () -> None — unsleeps backend on voice wake
+        self.on_continuous_screen_toggle = None  # callable: (enable: bool) -> bool
         self._muted            = False
         self._current_file: str | None = None
+        self._files: list[str] = []
         self._remote_overlay: RemoteKeyOverlay | None = None
         self._customize_overlay: CustomizeOverlay | None = None
 
@@ -3466,6 +3602,9 @@ class MainWindow(QMainWindow):
         self._quiz_sig.connect(self._show_quiz)
         self._quiz_hide_sig.connect(self._hide_quiz)
         self._review_sig.connect(self._show_review)
+        self._hud_interval_sig.connect(self._apply_hud_interval)
+        self._suggestions_sig.connect(self._apply_suggestions)
+        self._metrics_insight_tick = 0
         self._cam_stop = threading.Event()
 
         # Camera preview overlay (child of central widget, positioned in resizeEvent)
@@ -3487,6 +3626,8 @@ class MainWindow(QMainWindow):
         sc_full.activated.connect(self._toggle_fullscreen)
         sc_intr = QShortcut(QKeySequence("Escape"), self)
         sc_intr.activated.connect(self._do_interrupt)
+        sc_paste = QShortcut(QKeySequence("Ctrl+V"), self)
+        sc_paste.activated.connect(self._paste_clipboard_image)
 
         # Subtle cinematic startup emblem sequence (skipped in reduced-effects mode)
         self._splash = None
@@ -3690,7 +3831,7 @@ class MainWindow(QMainWindow):
             sh = Dispatch("WScript.Shell")
             sc = sh.CreateShortCut(lnk)
             sc.TargetPath       = target
-            sc.Arguments        = f'"{args}"'
+            sc.Arguments        = args
             sc.WorkingDirectory = work_dir
             sc.Description      = "Jerry AI Assistant"
             sc.IconLocation     = icon_loc
@@ -3701,11 +3842,12 @@ class MainWindow(QMainWindow):
 
         # ── Option 2: wscript.exe + VBScript (always available on Windows,
         #    GUI-mode executable — never opens a console window) ────────────
+        safe_args = (args or "").replace('"', '""')
         vbs = "\n".join([
             'Set ws = CreateObject("WScript.Shell")',
             f'Set sc = ws.CreateShortcut("{lnk}")',
             f'sc.TargetPath = "{target}"',
-            f'sc.Arguments = Chr(34) & "{args}" & Chr(34)',
+            f'sc.Arguments = "{safe_args}"',
             f'sc.WorkingDirectory = "{work_dir}"',
             'sc.Description = "Jerry AI Assistant"',
             f'sc.IconLocation = "{icon_loc}"',
@@ -3830,9 +3972,9 @@ class MainWindow(QMainWindow):
             if _os == "Windows":
                 pythonw  = python.parent / "pythonw.exe"
                 target   = str(pythonw if pythonw.exists() else python)
-                lnk      = str(desktop / "Jerrylnk")
+                lnk      = str(desktop / "Jerry.lnk")
                 icon_loc = str(ico_path) if ico_path.exists() else f"{target},0"
-                self._create_lnk_windows(lnk, target, str(script),
+                self._create_lnk_windows(lnk, target, f'"{script}" --fullscreen',
                                          str(script.parent), icon_loc)
 
             # ── macOS — proper .app bundle (no Terminal window) ───────────────
@@ -4010,6 +4152,23 @@ class MainWindow(QMainWindow):
             self._uptime_lbl.setText(f"UP  {h:02d}:{m:02d}")
         except Exception:
             self._uptime_lbl.setText("UP  --:--")
+
+        self._metrics_insight_tick = (getattr(self, "_metrics_insight_tick", 0) + 1) % 5
+        if self._metrics_insight_tick == 1 and hasattr(self, "_mon_card"):
+            try:
+                from actions.system_monitor import get_system_status
+                ins = get_system_status()
+                disk = (ins.get("disk") or {}).get("percent", "--")
+                bp = ins.get("battery_percent")
+                bat_s = f"{bp}% ({'AC' if ins.get('power_plugged') else 'BAT'})" if bp is not None else "AC"
+                anoms = "; ".join(ins.get("anomalies") or []) or "Nominal"
+                procs = ", ".join(p.get("name", "") for p in (ins.get("top_processes") or [])[:3])
+                self._mon_card.setToolTip(
+                    f"Health Score: {ins.get('health_score', '--')}/100  |  Disk: {disk}%  |  Power: {bat_s}\n"
+                    f"Top CPU: {procs}\nStatus: {anoms}"
+                )
+            except Exception:
+                pass
 
         try:
             proc_count = len(psutil.pids())
@@ -4277,6 +4436,29 @@ class MainWindow(QMainWindow):
         cmd_lay.setSpacing(8)
 
         cmd_lay.addWidget(SectionHeader("COMMAND INPUT"))
+        # Predictive task suggestion chips (updated from TaskPredictor)
+        self._sug_bar = QWidget()
+        self._sug_bar.setStyleSheet("background: transparent;")
+        self._sug_lay = QHBoxLayout(self._sug_bar)
+        self._sug_lay.setContentsMargins(0, 0, 0, 0)
+        self._sug_lay.setSpacing(5)
+        self._sug_btns: list[QPushButton] = []
+        for _idx in range(3):
+            sb = QPushButton("")
+            sb.setFixedHeight(22)
+            sb.setCursor(Qt.CursorShape.PointingHandCursor)
+            sb.setFont(_ui_font(7, bold=True))
+            sb.setStyleSheet(
+                f"QPushButton {{ background: rgba(10,24,48,210); color: {Theme.CYAN}; "
+                f"border: 1px solid {Theme.CYAN}; border-radius: 4px; padding: 0 7px; }}"
+                f"QPushButton:hover {{ background: rgba(0,217,255,40); }}"
+            )
+            sb.clicked.connect(lambda _=False, b=sb: self._send_suggestion(b.toolTip() or b.text()))
+            sb.hide()
+            self._sug_lay.addWidget(sb)
+            self._sug_btns.append(sb)
+        self._sug_bar.hide()
+        cmd_lay.addWidget(self._sug_bar)
         cmd_lay.addLayout(self._build_input_row())
 
         btn_row = QHBoxLayout()
@@ -4456,6 +4638,14 @@ class MainWindow(QMainWindow):
         lay.addWidget(self._effects_btn)
         self._refresh_effects_btn()
 
+        self._screen_watch_btn = QPushButton()
+        self._screen_watch_btn.setFixedHeight(26)
+        self._screen_watch_btn.setFont(QFont("Courier New", 7))
+        self._screen_watch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._screen_watch_btn.clicked.connect(self._toggle_continuous_screen)
+        lay.addWidget(self._screen_watch_btn)
+        self._refresh_screen_watch_btn()
+
         audio_btn = QPushButton("🎧  AUDIO DEVICES")
         audio_btn.setFixedHeight(26)
         audio_btn.setFont(QFont("Courier New", 7))
@@ -4526,9 +4716,14 @@ class MainWindow(QMainWindow):
     def _toggle_drawer(self, checked: bool):
         if checked:
             self._refresh_wake_btns()   # resolve wake state on open (lazy)
+            self._refresh_screen_watch_btn()
             self._position_quick_drawer()
-            self._quick_drawer.show()
-            self._quick_drawer.raise_()
+            try:
+                from ui_animations import animate_panel_fade
+                animate_panel_fade(self._quick_drawer, reduced_effects=bool(getattr(self, "_reduced_effects", False)))
+            except Exception:
+                self._quick_drawer.show()
+                self._quick_drawer.raise_()
         else:
             self._quick_drawer.hide()
 
@@ -5075,9 +5270,11 @@ class MainWindow(QMainWindow):
         cat  = _file_category(p)
         icon, _ = _FILE_ICONS.get(cat, _FILE_ICONS["unknown"])
         size = _fmt_size(p.stat().st_size)
-        self._file_hint.setText(f"{icon}  {p.name}  •  {size}  •  Tell {self._assistant_name} what to do with it")
+        files = self._drop_zone.current_files()
+        extra = f" (+{len(files) - 1} more)" if len(files) > 1 else ""
+        self._file_hint.setText(f"{icon}  {p.name}{extra}  •  {size}  •  Tell {self._assistant_name} what to do with it")
         self._file_hint.show()
-        self._log.append_log(f"FILE: {p.name} ({size}) loaded")
+        self._log.append_log(f"FILE: {p.name}{extra} ({size}) loaded")
         if self.on_text_command:
             msg = (
                 f"[FILE_UPLOADED] path={path} | name={p.name} | "
@@ -5384,6 +5581,48 @@ class MainWindow(QMainWindow):
         self._refresh_effects_btn()
         self._log.append_log(f"SYS: Visual effects set to {'reduced' if on else 'full'}.")
 
+    def _refresh_screen_watch_btn(self):
+        try:
+            from memory.config_manager import get_continuous_screen_allowed
+            on = bool(get_continuous_screen_allowed())
+        except Exception:
+            on = False
+        if hasattr(self, "_screen_watch_btn"):
+            self._screen_watch_btn.setText(f"👁  SCREEN VIEW: {'ON' if on else 'OFF'}")
+            self._screen_watch_btn.setToolTip(
+                "Master permission for continuous screen vision (sensitive windows auto-shielded)."
+            )
+            col = Theme.CYAN if on else Theme.TEXT_MED
+            self._screen_watch_btn.setStyleSheet(f"""
+                QPushButton {{
+                    background: {'#051d2e' if on else 'transparent'}; color: {col};
+                    border: 1px solid {col if on else C.BORDER}; border-radius: 3px;
+                    text-align: left; padding: 0 8px;
+                }}
+                QPushButton:hover {{ background: #0b1830; border-color: {Theme.CYAN}; }}
+            """)
+        act = getattr(self, "_tray_act_screen_watch", None)
+        if act is not None:
+            act.setText("Screen Vision: ON (Revoke)" if on else "Screen Vision: OFF (Allow)")
+
+    def _toggle_continuous_screen(self):
+        from memory.config_manager import (
+            get_continuous_screen_allowed,
+            save_continuous_screen_allowed,
+        )
+        want = not get_continuous_screen_allowed()
+        save_continuous_screen_allowed(want)
+        if self.on_continuous_screen_toggle:
+            try:
+                self.on_continuous_screen_toggle(want)
+            except Exception as e:
+                self._log.append_log(f"ERR: Screen vision toggle failed — {e}")
+        self._refresh_screen_watch_btn()
+        self._log.append_log(
+            "SYS: Continuous screen vision ALLOWED by Master (sensitive windows auto-shielded)."
+            if want else "SYS: Continuous screen vision STOPPED by Master."
+        )
+
     def _toggle_ptt(self):
         from memory.config_manager import (get_push_to_talk_enabled,
                                            save_push_to_talk_enabled)
@@ -5532,7 +5771,11 @@ class MainWindow(QMainWindow):
         )
         ov.on_preview = self._preview_ui_color
         ov.saved.connect(self._apply_name_update)
-        ov.show()
+        try:
+            from ui_animations import animate_overlay_in
+            animate_overlay_in(ov, reduced_effects=bool(getattr(self, "_reduced_effects", False)))
+        except Exception:
+            ov.show()
         self._customize_overlay = ov
 
     def _preview_ui_color(self, hex_color: str):
@@ -5572,12 +5815,14 @@ class MainWindow(QMainWindow):
                 voice_changed = True
 
         try:
-            data = _read_full_config()
-            data["assistant_name"] = self._assistant_name
-            data["user_name"] = user_name.strip()
+            from memory.config_manager import _patch_config
+            fields = {
+                "assistant_name": self._assistant_name,
+                "user_name": user_name.strip(),
+            }
             if ui_color:
-                data["ui_color"] = ui_color.strip().lower()
-            API_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+                fields["ui_color"] = ui_color.strip().lower()
+            _patch_config(**fields)
             self._log.append_log(f"SYS: Identity updated — {display}")
             if color_changed:
                 self._log.append_log(f"SYS: UI colour applied — {ui_color}")
@@ -5590,7 +5835,7 @@ class MainWindow(QMainWindow):
             self.on_voice_change()
 
     def _centre_overlay(self, ov) -> None:
-        """Place a floating overlay in the middle of the HUD and show it."""
+        """Place a floating overlay in the middle of the HUD and animate it in."""
         cw = self.centralWidget()
         ov.adjustSize()
         ov.setGeometry(
@@ -5598,8 +5843,12 @@ class MainWindow(QMainWindow):
             max(0, (cw.height() - ov.height()) // 2),
             ov.width(), ov.height(),
         )
-        ov.show()
-        ov.raise_()
+        try:
+            from ui_animations import animate_overlay_in
+            animate_overlay_in(ov, reduced_effects=bool(getattr(self, "_reduced_effects", False)))
+        except Exception:
+            ov.show()
+            ov.raise_()
 
     # ── Audio devices ────────────────────────────────────────────────────────
 
@@ -5659,6 +5908,12 @@ class MainWindow(QMainWindow):
         if LaunchWakeOverlay is None:
             self._log.append_log("ERR: Launch & Voice Wake settings module unavailable.")
             return
+        prev_ov = getattr(self, "_launch_wake_overlay", None)
+        if prev_ov is not None:
+            try:
+                prev_ov._close()
+            except Exception:
+                pass
         ov = LaunchWakeOverlay(
             config_path=API_FILE,
             assistant_name=self._assistant_name,
@@ -5671,8 +5926,15 @@ class MainWindow(QMainWindow):
         self._launch_wake_overlay = ov
 
     def _on_launch_wake_applied(self, cfg: dict):
-        self._launch_wake_cfg = dict(cfg)
+        mic_changed = bool(cfg.get("_mic_changed", False))
+        clean_cfg = {k: v for k, v in dict(cfg).items() if not str(k).startswith("_")}
+        self._launch_wake_cfg = clean_cfg
         self._update_tray_tooltip()
+        if mic_changed and self.on_audio_device_change:
+            try:
+                self.on_audio_device_change()
+            except Exception:
+                pass
 
     def _init_system_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -5698,6 +5960,11 @@ class MainWindow(QMainWindow):
         act_mute = QAction("Mute Microphone [F4]", menu)
         act_mute.triggered.connect(self._toggle_mute)
         menu.addAction(act_mute)
+
+        self._tray_act_screen_watch = QAction("Screen Vision: OFF (Allow)", menu)
+        self._tray_act_screen_watch.triggered.connect(self._toggle_continuous_screen)
+        menu.addAction(self._tray_act_screen_watch)
+        self._refresh_screen_watch_btn()
 
         act_set = QAction("Settings — Launch & Voice Wake", menu)
         act_set.triggered.connect(lambda: (self.activate_fullscreen(), self._open_launch_wake_panel()))
@@ -5762,6 +6029,17 @@ class MainWindow(QMainWindow):
     def _on_audio_caption_ui(self, seg):
         if self._audio_overlay is not None and self._audio_overlay.isVisible():
             self._audio_overlay.append_caption(seg)
+        try:
+            from core.audio_intelligence import AudioStreamSource
+            if getattr(seg, "is_final", False) and getattr(seg, "source", None) != AudioStreamSource.USER_MIC:
+                from core.meet_interview_host import get_meet_interview_host
+                mh = get_meet_interview_host()
+                if mh.active:
+                    txt = seg.effective_text
+                    if "?" in txt or len(txt.split()) >= 3:
+                        threading.Thread(target=mh.handle_participant_utterance, args=(txt,), daemon=True).start()
+        except Exception:
+            pass
 
     def _on_audio_suggestion_ui(self, sug):
         if self._audio_overlay is not None and self._audio_overlay.isVisible():
@@ -5775,6 +6053,11 @@ class MainWindow(QMainWindow):
     def _stop_all_listening(self):
         if self._audio_intel is not None:
             self._audio_intel.stop_all()
+        try:
+            from core.meet_interview_host import get_meet_interview_host
+            get_meet_interview_host().stop_hosting()
+        except Exception:
+            pass
         if self._wake_engine is not None:
             self._wake_engine.set_paused(True)
         if self._suggestion_toast is not None:
@@ -5790,9 +6073,45 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
         self._cancel_focus_pending = False
+        try:
+            st = self.windowState()
+            if st & Qt.WindowState.WindowMinimized:
+                self.setWindowState((st & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowFullScreen | Qt.WindowState.WindowActive)
+        except Exception:
+            pass
+        if os.name == "nt":
+            try:
+                import ctypes
+                hwnd = int(self.winId())
+                user32 = ctypes.windll.user32
+                if user32.IsIconic(hwnd):
+                    user32.ShowWindow(hwnd, 9)  # SW_RESTORE only if minimized
+            except Exception:
+                pass
         self.showFullScreen()
         self.raise_()
         self.activateWindow()
+        # Attach foreground thread input queue so Windows 11 brings JERRY in front of other apps cleanly
+        if os.name == "nt":
+            try:
+                import ctypes
+                hwnd = int(self.winId())
+                user32 = ctypes.windll.user32
+                kernel32 = ctypes.windll.kernel32
+                fg = user32.GetForegroundWindow()
+                cur_tid = kernel32.GetCurrentThreadId()
+                fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+                attached = bool(fg_tid and fg_tid != cur_tid and user32.AttachThreadInput(cur_tid, fg_tid, True))
+                try:
+                    user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)  # HWND_TOPMOST
+                    user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)  # HWND_NOTOPMOST
+                    user32.BringWindowToTop(hwnd)
+                    user32.SetForegroundWindow(hwnd)
+                finally:
+                    if attached:
+                        user32.AttachThreadInput(cur_tid, fg_tid, False)
+            except Exception:
+                pass
         # Save last monitor cleanly
         try:
             scr = self.screen()
@@ -5814,9 +6133,50 @@ class MainWindow(QMainWindow):
         # Thread-safe queued Qt signal onto main thread
         self._custom_wake_sig.emit(ev)
 
+    def _on_audio_status_ui(self, txt: str):
+        self._update_tray_tooltip()
+        if "disconnect" in txt.casefold() or "error" in txt.casefold():
+            self._log.append_log(f"WARN: Audio — {txt}")
+
+    def push_wake_meter_level(self, level: float):
+        ov = getattr(self, "_launch_wake_overlay", None)
+        if ov is not None and ov.isVisible() and hasattr(ov, "push_mic_level"):
+            ov.push_mic_level(level)
+
+    def _on_wake_command_timeout(self):
+        cfg = self._launch_wake_cfg or {}
+        if cfg.get("keep_open_after_wake", False):
+            return
+        if self._woke_from_background and cfg.get("return_to_tray_after_wake", True) and not self._cancel_focus_pending:
+            self._woke_from_background = False
+            self.hide()
+            self._log.append_log("SYS: Returned to system tray after wake timeout.")
+
+    def nativeEvent(self, eventType, message):
+        try:
+            from ui_lifecycle_win32 import parse_native_event
+            ev = parse_native_event(eventType, message)
+            if ev == "lock_or_sleep":
+                if self._audio_intel is not None:
+                    self._audio_intel.on_workstation_lock_or_sleep()
+                if self._wake_engine is not None:
+                    self._wake_engine.clear_audio_buffer()
+                self._update_tray_tooltip()
+            elif ev == "stop_all":
+                self._stop_all_listening()
+                return (True, 0)
+        except Exception:
+            pass
+        # Returning (False, 0) directly avoids PyQt6 SIP super().nativeEvent() access violations on Windows.
+        return (False, 0)
+
     def _handle_custom_wake(self, ev):
         if self._muted:
+            print(f"[CustomWake] Ignored while muted: phrase={ev.phrase!r}")
             return
+        was_hidden = not self.isVisible()
+        self._woke_from_background = was_hidden
+        print(f"[CustomWake] Triggered phrase={ev.phrase!r} cmd={ev.command!r} was_hidden={was_hidden}")
         # Snapshot foreground work window BEFORE showing JERRY
         if self._smart_switcher is not None:
             try:
@@ -5838,6 +6198,14 @@ class MainWindow(QMainWindow):
         if not meeting_active:
             self.activate_fullscreen()
         self._apply_state("LISTENING")
+        # Enforce configured command wait timeout & optional auto-return to tray
+        timeout_sec = max(3, int((self._launch_wake_cfg or {}).get("command_timeout_sec", 8)))
+        self._wake_timeout_tmr.start(timeout_sec * 1000)
+        if self.on_custom_wake_triggered:
+            try:
+                self.on_custom_wake_triggered()
+            except Exception:
+                pass
         if ev.command and self.on_text_command:
             self._log.append_log(f"You: {ev.command}")
             threading.Thread(target=self.on_text_command, args=(ev.command,), daemon=True).start()
@@ -5848,6 +6216,11 @@ class MainWindow(QMainWindow):
     def quit_completely(self):
         """Authoritative full exit: stops capture, clears buffers, hides tray."""
         self._force_quit = True
+        if getattr(self, "_win32_hooks", None) is not None:
+            self._win32_hooks.unregister()
+            self._win32_hooks = None
+        if getattr(self, "_wake_timeout_tmr", None) is not None:
+            self._wake_timeout_tmr.stop()
         if self._audio_intel is not None:
             self._audio_intel.stop_all()
         if self._chrome_bridge is not None:
@@ -5872,6 +6245,12 @@ class MainWindow(QMainWindow):
             app.quit()
 
     def closeEvent(self, event):
+        ov = getattr(self, "_launch_wake_overlay", None)
+        if ov is not None and ov.isVisible():
+            try:
+                ov._close()
+            except Exception:
+                pass
         keep = bool((self._launch_wake_cfg or {}).get("keep_in_tray_on_close", False))
         if keep and not self._force_quit and self._tray is not None:
             event.ignore()
@@ -6005,11 +6384,73 @@ class MainWindow(QMainWindow):
 
     def _on_clipboard_changed(self):
         try:
+            from intelligence.engine import AdaptiveIntelligence
+            intel = AdaptiveIntelligence.get_instance()
+            if not intel.privacy.allow_clipboard_monitor:
+                return
+        except Exception:
+            pass
+        try:
             text = QApplication.clipboard().text().strip()
             if len(text) >= 10:
+                from core.security import detect_secret
+                if detect_secret(text) is not None:
+                    return
                 self._clipboard_sig.emit(text)
         except Exception:
             pass
+
+    def _paste_clipboard_image(self):
+        """Ctrl+V handler: attach clipboard image into drop zone when focused widget isn't text-pasting."""
+        try:
+            cb = QApplication.clipboard()
+            md = cb.mimeData() if cb else None
+            if md is None or not md.hasImage():
+                fw = self.focusWidget()
+                if fw is not None and hasattr(fw, "paste"):
+                    fw.paste()
+                return
+            img = cb.image()
+            if img.isNull():
+                return
+            from core.security import user_data_dir
+            cache_dir = user_data_dir() / "clipboard_images"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            out_path = cache_dir / f"clip_{int(time.time() * 1000)}.png"
+            if img.save(str(out_path), "PNG"):
+                self._drop_zone._set_file(str(out_path))
+                self._log.append_log(f"MULTIMODAL: Pasted clipboard image ({out_path.name})")
+        except Exception:
+            pass
+
+    def _apply_hud_interval(self, ms: int):
+        try:
+            self.hud.set_hud_interval(ms)
+        except Exception:
+            pass
+
+    def _apply_suggestions(self, items: list):
+        clean = [str(x).strip() for x in (items or []) if str(x).strip()][:3]
+        if not hasattr(self, "_sug_btns"):
+            return
+        for idx, b in enumerate(self._sug_btns):
+            if idx < len(clean):
+                full = clean[idx]
+                short = full if len(full) <= 22 else full[:20] + "…"
+                b.setText(short)
+                b.setToolTip(full)
+                b.show()
+            else:
+                b.hide()
+        if hasattr(self, "_sug_bar"):
+            self._sug_bar.setVisible(bool(clean))
+
+    def _send_suggestion(self, cmd: str):
+        s = str(cmd or "").strip()
+        if not s:
+            return
+        self._input.setText(s)
+        self._send()
 
     def _show_clipboard_panel(self, text: str):
         self._clipboard_panel.show_clipboard(text)
@@ -6097,17 +6538,24 @@ class MainWindow(QMainWindow):
         self.hud.speaking = (state == "SPEAKING")
 
     def _check_config(self) -> bool:
-        if not API_FILE.exists(): return False
+        try:
+            from memory.config_manager import is_configured
+            if is_configured():
+                return True
+        except Exception:
+            pass
+        if not API_FILE.exists():
+            return False
         try:
             d = json.loads(API_FILE.read_text(encoding="utf-8"))
-            return bool(d.get("gemini_api_key")) and bool(d.get("os_system"))
+            return bool(str(d.get("gemini_api_key") or "").strip())
         except Exception:
             return False
 
     def _show_setup(self):
         ov = SetupOverlay(self.centralWidget())
         cw = self.centralWidget()
-        ow, oh = 460, 390
+        ow, oh = 460, 410
         ov.setGeometry(
             (cw.width()  - ow) // 2,
             (cw.height() - oh) // 2,
@@ -6118,18 +6566,27 @@ class MainWindow(QMainWindow):
         self._overlay = ov
 
     def _on_setup_done(self, key: str, os_name: str):
-        os.makedirs(CONFIG_DIR, exist_ok=True)
-        API_FILE.write_text(
-            json.dumps({"gemini_api_key": key, "os_system": os_name}, indent=4),
-            encoding="utf-8",
-        )
+        try:
+            from memory.config_manager import save_api_keys
+            save_api_keys(key, os_system=os_name)
+        except Exception:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            data = _read_full_config()
+            data["gemini_api_key"] = key.strip()
+            data["os_system"] = os_name
+            API_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+        try:
+            from core import gemini
+            gemini.api_key(refresh=True)
+        except Exception:
+            pass
         self._ready = True
         if self._overlay:
             self._overlay.hide()
             self._overlay = None
         self._apply_state("LISTENING")
         self._assistant_name = _read_full_config().get("assistant_name", "Jerry") or "Jerry"
-        self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online.")
+        self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online (API key saved permanently).")
 
 
 class _RootShim:
@@ -6174,6 +6631,24 @@ class JerryUI:
     @property
     def current_file(self) -> str | None:
         return self._win._drop_zone.current_file()
+
+    @property
+    def current_files(self) -> list[str]:
+        return self._win._drop_zone.current_files()
+
+    def set_suggestions(self, items: list[str]) -> None:
+        """Thread-safe: display predictive task chips in command panel."""
+        try:
+            self._win._suggestions_sig.emit(list(items or []))
+        except Exception:
+            pass
+
+    def set_hud_interval(self, ms: int) -> None:
+        """Thread-safe: update HUD animation timer interval dynamically."""
+        try:
+            self._win._hud_interval_sig.emit(int(ms))
+        except Exception:
+            pass
 
     @property
     def on_text_command(self):
@@ -6365,6 +6840,36 @@ class JerryUI:
     def stop_camera_stream(self) -> None:
         """Thread-safe: stop the live camera feed."""
         self._win.stop_camera_stream()
+
+    def activate_window(self) -> None:
+        """Thread-safe: bring JERRY's window up to fullscreen/foreground."""
+        try:
+            self._win._activate_sig.emit()
+        except Exception:
+            pass
+
+    def refresh_screen_watch_ui(self) -> None:
+        """Thread-safe: refresh continuous screen permission button & tray label."""
+        try:
+            self._win._screen_watch_sig.emit()
+        except Exception:
+            pass
+
+    @property
+    def on_continuous_screen_toggle(self):
+        return self._win.on_continuous_screen_toggle
+
+    @on_continuous_screen_toggle.setter
+    def on_continuous_screen_toggle(self, cb):
+        self._win.on_continuous_screen_toggle = cb
+
+    @property
+    def on_custom_wake_triggered(self):
+        return self._win.on_custom_wake_triggered
+
+    @on_custom_wake_triggered.setter
+    def on_custom_wake_triggered(self, cb):
+        self._win.on_custom_wake_triggered = cb
 
     @property
     def assistant_name(self) -> str:

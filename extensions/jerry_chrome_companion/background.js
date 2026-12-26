@@ -5,9 +5,19 @@
 
 const HOST_NAME = "com.dimisi.jerry.companion";
 let port = null;
+let profileId = "default";
 let tabMru = [];           // newest-first array of tab IDs
 let captureState = null;   // { tabId, origin, meetingCode }
 let seq = 0;
+
+chrome.storage.local.get(["profile_id"], (res) => {
+  if (res && res.profile_id) {
+    profileId = String(res.profile_id);
+  } else {
+    profileId = `chrome-${Math.random().toString(36).slice(2, 8)}`;
+    chrome.storage.local.set({ profile_id: profileId });
+  }
+});
 
 function connectHost() {
   if (port) return port;
@@ -40,10 +50,17 @@ function sendToHost(obj) {
 
 function sendPing() {
   if (port) {
-    try { port.postMessage({ type: "ping" }); } catch (_) {}
+    try { port.postMessage({ type: "ping", profile_id: profileId }); } catch (_) {}
+  } else {
+    connectHost();
   }
 }
-setInterval(sendPing, 10000);
+
+// MV3-safe periodic wake/reconnect (replaces setInterval killed on SW suspend)
+chrome.alarms.create("jerry_keepalive", { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "jerry_keepalive") sendPing();
+});
 
 function recordTab(tabId) {
   if (!tabId || tabId < 0) return;
@@ -206,6 +223,16 @@ async function handleHostCommand(msg) {
       });
     }
 
+    if (action.startsWith("meet_")) {
+      const tabs = (await chrome.tabs.query({})).filter((t) => !t.incognito && isMeetUrl(t.url));
+      if (!tabs.length) {
+        return reply({ ok: false, status: "UNAVAILABLE", message: "No active Google Meet tab open." });
+      }
+      const targetTab = tabs[0];
+      const domResp = await chrome.tabs.sendMessage(targetTab.id, { action, query: msg.query || "" });
+      return reply(domResp || { ok: true });
+    }
+
     return reply({ ok: false, status: "UNAVAILABLE", message: `Unsupported action: ${action}` });
   } catch (e) {
     return reply({ ok: false, status: "UNAVAILABLE", message: String(e) });
@@ -277,6 +304,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === "offscreen_pcm" && captureState) {
     seq += 1;
     sendToHost({ type: "meet_pcm", seq, pcm_b64: msg.pcm_b64 });
+    return false;
+  }
+  if (msg.type === "meet_dom_state") {
+    sendToHost(msg);
     return false;
   }
   return false;

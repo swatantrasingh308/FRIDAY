@@ -4,10 +4,22 @@ PyInstaller spec for JERRY Personal AI Assistant (DIMISI TECHNOLOGIES PVT LTD).
 Produces a windowed (--noconsole) onedir Windows build at dist/Jerry/Jerry.exe.
 """
 
+import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 ROOT = Path(SPECPATH).resolve()
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+def _pkg_modules(pkg: str) -> list[str]:
+    mods = [pkg]
+    pdir = ROOT / pkg
+    if pdir.is_dir():
+        for f in sorted(pdir.glob("*.py")):
+            if f.stem != "__init__":
+                mods.append(f"{pkg}.{f.stem}")
+    return mods
 
 # Collect Vosk native DLLs/binaries cleanly if installed
 vosk_datas, vosk_bins, vosk_hidden = [], [], []
@@ -29,11 +41,12 @@ datas = [
 
 hiddenimports = list(set(
     [
-        "ui", "ui_theme", "ui_widgets", "ui_intelligence",
+        "ui", "ui_theme", "ui_widgets", "ui_intelligence", "ui_animations",
         "ui_windows_skills", "ui_wake_settings", "ui_audio_intelligence",
+        "ui_lifecycle_win32", "core.logger", "core.secret_store",
         "core.desktop_lifecycle", "core.custom_wake",
         "core.smart_switcher", "core.chrome_bridge", "core.native_host",
-        "core.audio_intelligence", "pyaudiowpatch",
+        "core.audio_intelligence", "pyaudiowpatch", "keyring",
         "core.action_loader", "core.plugin_loader",
         "core.audio_devices", "core.avatar", "core.avatar_mesh",
         "core.confirm", "core.echo", "core.gemini", "core.hotkey",
@@ -43,7 +56,19 @@ hiddenimports = list(set(
         "win32com", "win32com.client", "pythoncom", "pywintypes",
         "pycaw", "comtypes", "pywinauto", "wmi", "sounddevice",
         "psutil", "PIL", "PIL.Image", "cv2", "google.genai",
+        "pyzstd", "tomllib", "configparser", "sqlite3", "email.policy", "html.parser",
     ]
+    + _pkg_modules("config")
+    + _pkg_modules("core")
+    + _pkg_modules("memory")
+    + _pkg_modules("intelligence")
+    + _pkg_modules("storage")
+    + _pkg_modules("windows_skills")
+    + _pkg_modules("actions")
+    + collect_submodules("playwright")
+    + collect_submodules("pyee")
+    + collect_submodules("core")
+    + collect_submodules("memory")
     + collect_submodules("intelligence")
     + collect_submodules("storage")
     + collect_submodules("windows_skills")
@@ -89,4 +114,27 @@ coll = COLLECT(
     upx=False,
     upx_exclude=[],
     name="Jerry",
+)
+
+# Standalone Chrome Native Messaging Host (console stdio, zero Python required!)
+nh_a = Analysis(
+    [str(ROOT / "core" / "native_host.py")],
+    pathex=[str(ROOT)],
+    binaries=[],
+    datas=[],
+    hiddenimports=[],
+    excludes=["PyQt6", "numpy", "cv2", "PIL", "vosk", "pyaudiowpatch"],
+    noarchive=False,
+)
+nh_pyz = PYZ(nh_a.pure)
+nh_exe = EXE(
+    nh_pyz,
+    nh_a.scripts,
+    nh_a.binaries,
+    nh_a.datas,
+    [],
+    name="JerryNativeHost",
+    debug=False,
+    console=True,
+    upx=False,
 )

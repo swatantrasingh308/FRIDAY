@@ -119,5 +119,73 @@ class ProfileManager:
         n += len(prof["confirmed"].get("explicit_restrictions", []))
         return n
 
+    def get_effective_preference(self, key: str, default: Any = None, user_id: str = "default") -> Any:
+        prof = self.get_profile(user_id)
+        conf = prof.get("confirmed", {})
+        if key in conf and conf[key]:
+            return conf[key]
+        doc_p = conf.get("document_preferences", {})
+        if key in doc_p:
+            return doc_p[key]
+        code_p = conf.get("coding_preferences", {})
+        if key in code_p:
+            return code_p[key]
+        inf = prof.get("inferred", {})
+        if key in inf and inf[key]:
+            return inf[key]
+        if key == "style":
+            gen = (inf.get("communication_style") or {}).get("general")
+            if gen:
+                return gen
+        return default
+
+    def extract_preferences_from_text(self, text: str, user_id: str = "default") -> dict[str, Any]:
+        """Extract explicit standing user preferences safely from natural utterances."""
+        if not self.privacy.can_learn():
+            return {}
+        s = str(text or "").strip()
+        if not s or self.privacy.detect_secret(s):
+            return {}
+        low = s.casefold()
+        import re as _re
+        updates: dict[str, Any] = {}
+        prof = self.get_profile(user_id)
+        changed = False
+
+        # Preferred document format ("always use pdf/docx/markdown for proposals/reports")
+        m_fmt = _re.search(r"\b(?:prefer|always\s+use|use)\s+(pdf|docx|markdown|md|csv|json|pptx)\b", low)
+        if m_fmt and any(k in low for k in ("prefer", "always", "default", "proposal", "report", "format")):
+            fmt = m_fmt.group(1)
+            prof["confirmed"].setdefault("document_preferences", {})["default_format"] = fmt
+            updates["document_format"] = fmt
+            changed = True
+
+        # Coding language preference
+        m_lang = _re.search(r"\b(?:prefer|always\s+(?:code|write)\s+in|default\s+language)\s+(python|typescript|javascript|rust|go|java|c\+\+)\b", low)
+        if m_lang:
+            cl = m_lang.group(1)
+            prof["confirmed"].setdefault("coding_preferences", {})["language"] = cl
+            updates["coding_language"] = cl
+            changed = True
+
+        # Explicit style / formatting preference ("always keep replies concise/short/detailed/bullet points")
+        if any(k in low for k in ("always", "prefer", "from now on", "hamesha")):
+            if any(k in low for k in ("bullet", "bullets", "bulleted", "points")):
+                prof["confirmed"]["response_style"] = "bullets"
+                updates["response_style"] = "bullets"
+                changed = True
+            if any(k in low for k in ("concise", "short", "brief", "direct", "chhota")):
+                prof["inferred"].setdefault("communication_style", {})["general"] = "concise"
+                updates["style"] = "concise"
+                changed = True
+            elif any(k in low for k in ("detailed", "thorough", "step-by-step", "step by step")):
+                prof["inferred"].setdefault("communication_style", {})["general"] = "detailed"
+                updates["style"] = "detailed"
+                changed = True
+
+        if changed:
+            self._save_profile(user_id, prof)
+        return updates
+
     def delete_profile(self, user_id: str = "default") -> None:
         self.db.execute("DELETE FROM user_profiles WHERE user_id = ?", (user_id,))

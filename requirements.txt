@@ -71,9 +71,15 @@ pdfplumber                   # file_processor — PDF text and tables
 PyPDF2                       # file_processor — PDF fallback reader
 python-docx                  # file_processor — .docx reading
 paho-mqtt                    # printer_control plugin — MQTT printers
-pynvml                       # system_monitor + the HUD's GPU meter (NVIDIA)
+nvidia-ml-py                # system_monitor + HUD GPU meter (replaces deprecated pynvml)
 py7zr>=0.21,<1               # file_processor — 7z archive listing/extraction
 rarfile>=4,<5                 # file_processor — RAR archive listing/extraction
+
+# ── Local wake word, WASAPI loopback audio & packaging ────────────────────────
+vosk>=0.3.45,<1              # offline dynamic-grammar custom wake & captions
+pyaudiowpatch>=0.2.12,<1; sys_platform == "win32"  # Windows WASAPI output loopback
+keyring>=24,<26              # OS Credential Manager secret storage
+pyinstaller>=6,<7            # standalone Windows Jerry.exe packaging
 
 # ── Optional: heavy extras, install only if you want the feature ──────────────
 # Left out on purpose — together they are several hundred megabytes, which is a

@@ -103,6 +103,18 @@ class ProactiveEngine:
             snippet = "\n".join(recent_turns[-6:])
             recent_ctx = f"\nRecent conversation:\n{snippet}"
 
+        # Optional: predictive next-task hints
+        pred_ctx = ""
+        try:
+            from intelligence.engine import get_intelligence
+            preds = get_intelligence().suggest_next_tasks(limit=2)
+            if preds:
+                pred_ctx = "\nSuggested follow-ups: " + "; ".join(
+                    f"{p['title']} ({p['reason']})" for p in preds
+                )
+        except Exception:
+            pass
+
         return "\n".join([
             "[PROACTIVE_CHECK] You are initiating a proactive check-in.",
             f"Current time : {time_str}  ({period})",
@@ -111,6 +123,7 @@ class ProactiveEngine:
             mem_str,
             monitor_ctx,
             recent_ctx,
+            pred_ctx,
             "",
             "Task:",
             focus,

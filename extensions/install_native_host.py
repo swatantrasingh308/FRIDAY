@@ -1,6 +1,9 @@
 """
-Registers the JERRY Chrome Companion Native Messaging host for the current user
-(HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.dimisi.jerry.companion).
+Registers the JERRY Chrome/Edge Companion Native Messaging host for the current user.
+
+Automatically prefers the standalone packaged `JerryNativeHost.exe` when present
+(works on Windows PCs without Python installed!), falling back to `python` +
+`core/native_host.py` in source mode.
 
 Usage:
     python extensions/install_native_host.py <chrome_extension_id>
@@ -22,18 +25,30 @@ def install_native_host(extension_id: str) -> dict:
         return {"ok": False, "reason": "Provide the unpacked/store Chrome extension ID."}
 
     root = Path(__file__).resolve().parent.parent
-    host_script = root / "core" / "native_host.py"
     install_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "DIMISI" / "JERRY" / "native_host"
     install_dir.mkdir(parents=True, exist_ok=True)
 
-    bat_path = install_dir / "jerry_native_host.bat"
-    py_exe = sys.executable
-    bat_path.write_text(f'@echo off\r\n"{py_exe}" "{host_script}"\r\n', encoding="utf-8")
+    # Prefer standalone executable if built alongside Jerry.exe
+    exe_candidates = [
+        Path(sys.executable).resolve().parent / "JerryNativeHost.exe",
+        root / "dist" / "Jerry" / "JerryNativeHost.exe",
+        root / "dist_v2" / "Jerry" / "JerryNativeHost.exe",
+    ]
+    standalone_exe = next((p for p in exe_candidates if p.is_file()), None)
+
+    if standalone_exe is not None:
+        host_path = str(standalone_exe)
+    else:
+        host_script = root / "core" / "native_host.py"
+        bat_path = install_dir / "jerry_native_host.bat"
+        py_exe = sys.executable
+        bat_path.write_text(f'@echo off\r\n"{py_exe}" "{host_script}"\r\n', encoding="utf-8")
+        host_path = str(bat_path)
 
     manifest = {
         "name": HOST_NAME,
         "description": "JERRY Companion Native Messaging Host (DIMISI TECHNOLOGIES PVT LTD)",
-        "path": str(bat_path),
+        "path": host_path,
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{ext_id}/"],
     }
@@ -49,7 +64,12 @@ def install_native_host(extension_id: str) -> dict:
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as key:
                 winreg.SetValueEx(key, "", 0, winreg.REG_SZ, str(manifest_path))
 
-    return {"ok": True, "manifest": str(manifest_path), "host_launcher": str(bat_path)}
+    return {
+        "ok": True,
+        "manifest": str(manifest_path),
+        "host_path": host_path,
+        "standalone": standalone_exe is not None,
+    }
 
 
 if __name__ == "__main__":

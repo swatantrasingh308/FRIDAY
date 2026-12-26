@@ -23,8 +23,15 @@ MODEL_PLANNER    = gemini.SMART
 MODEL_WRITER     = gemini.SMART
 
 def _get_api_key() -> str:
+    try:
+        from memory.config_manager import get_gemini_key
+        k = get_gemini_key()
+        if k:
+            return k
+    except Exception:
+        pass
     with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+        return json.load(f).get("gemini_api_key", "")
 
 
 def _get_model(model_name: str = gemini.SMART):
@@ -227,9 +234,28 @@ Code for {file_path}:"""
         response = model.generate_content(prompt)
         code = _strip_fences(response.text)
 
+        if file_path.endswith(".py"):
+            try:
+                from core.debugger import check_python_ast
+                chk = check_python_ast(code)
+                if not chk.get("valid"):
+                    syn = chk.get("syntax_error") or {}
+                    repair = model.generate_content(
+                        f"Fix the Python syntax error ({syn.get('msg', 'syntax error')} on line {syn.get('line', '?')}) in this file and return ONLY corrected raw Python code:\n\n{code}"
+                    )
+                    repaired = _strip_fences(repair.text)
+                    if check_python_ast(repaired).get("valid"):
+                        code = repaired
+            except Exception:
+                pass
+
         full_path = project_dir / file_path
         full_path.parent.mkdir(parents=True, exist_ok=True)
-        full_path.write_text(code, encoding="utf-8")
+        try:
+            from core.security import atomic_write_text
+            atomic_write_text(full_path, code)
+        except Exception:
+            full_path.write_text(code, encoding="utf-8")
 
         print(f"[DevAgent] ✅ Written: {file_path} ({len(code)} chars)")
         return code
