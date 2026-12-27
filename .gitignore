@@ -65,3 +65,5 @@ desktop.ini
 logs/
 downloads/
 screenshots/
+memory/sessions/session_*.md
+memory/sessions/SESSION_INDEX.md

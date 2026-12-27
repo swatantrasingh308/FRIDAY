@@ -13,7 +13,7 @@ await page.screenshot({path:join(tmpdir(),'friday-preview.png')});
 assert.equal(await page.locator('.friday-title').innerText(),'F.R.I.D.A.Y.');
 assert.equal(await page.locator('.hologram-layer canvas').count(),1);
 assert.equal(await page.locator('.art-fallback').count(),0);
-assert.ok(await page.locator('.log-entry').count()>=2);
+assert.deepEqual(await page.locator('.log-entry span').allTextContents(),['F.R.I.D.A.Y. interface initialized.']);
 await page.evaluate(()=>window.dispatchEvent(new CustomEvent('friday:viseme',{detail:{viseme:'A',energy:.9,durationMs:3000}})));
 await page.waitForTimeout(400);
 assert.equal(await page.locator('.voice-status').innerText(),'SPEAKING');

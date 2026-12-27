@@ -1,13 +1,13 @@
 import React from 'react';
 import Icon from './Icon.jsx';
 import Panel from './Panel.jsx';
-const controls=[
- ['remote','REMOTE CONTROL','remote'],['fullscreen','FULLSCREEN','fullscreen'],['settings','ASSISTANT SETTINGS','settings'],
- ['brief','MORNING BRIEF','sun'],['wake','WAKE WORD','wave'],['voice','VOICE CONTROL','mic'],['hud','HUD MODE','hud'],
- ['screen','SCREEN VIEW','screen'],['memory','MEMORY','memory'],['intelligence','INTELLIGENCE','intelligence'],
- ['windows','WINDOWS SKILLS','windows'],['plugins','PLUGINS','plugin']
-];
 export default function ControlSidebar({onAction,settings,mic,online,connected}){
+ const controls=[
+  ['remote','REMOTE CONTROL','remote'],['fullscreen','FULLSCREEN','fullscreen'],['settings','ASSISTANT SETTINGS','settings'],
+  ['brief',connected?'STARTUP GREETING':'MORNING BRIEF','sun'],['wake','WAKE WORD','wave'],['voice','VOICE CONTROL','mic'],['hud','HUD MODE','hud'],
+  ['screen','SCREEN VIEW','screen'],['memory','MEMORY','memory'],['intelligence','INTELLIGENCE','intelligence'],
+  ['windows','WINDOWS SKILLS','windows'],['plugins','PLUGINS','plugin']
+ ];
  return <aside className="left-column">
   <Panel className="control-panel">
    <nav aria-label="Assistant controls">

@@ -18,7 +18,7 @@ function loadPrefs(){
 }
 const id=()=>globalThis.crypto?.randomUUID?.()||Math.random().toString(36).slice(2);
 const record=(role,text)=>({id:id(),role,text:String(text),time:new Date().toLocaleTimeString('en-GB',{hour12:false})});
-const initial=()=>[record('SYS','F.R.I.D.A.Y. interface initialized.'),record('F.R.I.D.A.Y.','Good day, boss. I am ready for your command.')];
+const initial=()=>[record('SYS','F.R.I.D.A.Y. interface initialized.')];
 /** Embed this component in your existing React UI.
  * onCommand(text,{files,signal}) -> {text, audioUrl?, visemes?}
  * onAction(action) -> handled boolean/Promise<boolean>, optional

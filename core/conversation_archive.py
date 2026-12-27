@@ -242,6 +242,11 @@ class ConversationSessionRecorder:
         with _LOCK:
             atomic_write_json(self.json_path, self._record, indent=2)
             atomic_write_text(self.note_path, md_note)
+            try:
+                from memory.session_memory import save_session_record
+                save_session_record(self._record)
+            except Exception:
+                pass
             self._written = True
             if self._sync_memory_notes:
                 self._sync_long_term_note_locked()

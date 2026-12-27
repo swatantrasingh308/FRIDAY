@@ -59,7 +59,7 @@ from google.genai import types
 from ui import FridayUI
 from memory.memory_manager import (
     load_memory, update_memory, format_memory_for_prompt,
-    save_session_summary, pop_last_session,
+    save_session_summary,
     save_session_checkpoint, format_checkpoint_for_prompt,
     search_memory, set_trim_notifier,
 )
@@ -76,7 +76,6 @@ from actions.proactive         import ProactiveEngine
 from actions.background_monitor import (
     add_monitor, remove_monitor, list_monitors, check_all as monitor_check_all,
 )
-from actions.web_search        import _news as _fetch_news_sync
 from memory.config_manager     import (
     AVAILABLE_VOICES,
     get_active_voice_profile,
@@ -90,8 +89,6 @@ from core.conversation_archive import (
     ConversationSessionRecorder,
     format_conversations_for_recall,
     format_recent_conversations_context,
-    get_latest_previous_conversation,
-    mark_conversation_reminded,
 )
 from core.screen_watch import (
     can_capture_continuous_screen,
@@ -154,6 +151,7 @@ _TaskGroup = getattr(asyncio, "TaskGroup", _CompatTaskGroup)
 # How long the assistant stays awake with no user speech before it auto-sleeps
 # again (wake-word mode only).
 WAKE_SLEEP_TIMEOUT = 120.0   # seconds (2 minutes)
+STARTUP_GREETING = "Hello Swat, what's up for today? How can I help you?"
 
 def get_base_dir():
     if getattr(sys, "frozen", False):
@@ -734,16 +732,12 @@ class FridayLive:
         # switching microphone — started an empty session. "Unlimited sessions"
         # leaked through exactly this hole.
         #
-        # Deliberately in RAM only, never written to disk. Persisting it would
-        # make a fresh launch continue yesterday's conversation, which sounds
-        # appealing but breaks the session-summary flow: _save_session_summary
-        # runs at shutdown and the morning briefing pops it the next day. A
-        # conversation that never ends never produces a summary, and the
-        # "yesterday we talked about…" line silently disappears.
+        # Keep the handle in RAM. A new launch starts a fresh Live session,
+        # with saved conversations still available for recall on request.
         self._resume_handle: str | None = None
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard     = None
-        self._briefing_sent    = False          # morning briefing fires once per process
+        self._startup_handled  = False
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
@@ -2403,156 +2397,29 @@ class FridayLive:
             stream.stop()
             stream.close()
 
-    # ── Morning briefing ────────────────────────────────────────────────────────
-
-    async def _send_startup_briefing(self) -> None:
-        """
-        Two-phase briefing optimized for speed:
-          Phase 1 — instant greeting (no tools) → speech starts in <1s
-          Phase 2 — news pre-fetched in a background thread while Phase 1 plays,
-                    delivered as ready text (no Gemini tool-call round-trip) and
-                    shown on the UI content panel. Waits for turn_complete event
-                    instead of a fixed sleep so there is no unnecessary gap.
-        """
-        memory   = load_memory()
-        identity = memory.get("identity", {})
-
-        def _val(k: str) -> str:
-            e = identity.get(k, {})
-            return (e.get("value", "") if isinstance(e, dict) else str(e)).strip()
-
-        lang = _val("language")
-        name = _val("name")
-        time_str = datetime.now().strftime("%H:%M")
-
-        # Start fetching news immediately — runs in parallel while phase 1 plays
-        loop = asyncio.get_event_loop()
-        news_future = loop.run_in_executor(None, _fetch_news_sync, "top world news today")
-
-        await asyncio.sleep(0.3)
-        if not self.session:
+    async def _send_startup_greeting(self) -> None:
+        """Greet once on a foreground launch, using the normal Live voice."""
+        if self._startup_handled or self.session is None:
             return
 
-        # ── Phase 1: instant greeting ─────────────────────────────────────────
-        # The briefing fires before the user has said anything, so the
-        # remembered language is the only signal there is. It is a starting
-        # point, not a setting: the moment they reply, their language wins.
-        lang_clause = (f" Speak this greeting in {lang}, then follow the "
-                       f"user's own language from their first reply onward."
-                       if lang else "")
-        name_clause = f" Address the user as {name}." if name else ""
+        # A quiet launch must stay quiet on later reconnects, too. Reuse the
+        # existing preference so anyone who disabled startup speech stays opted out.
+        self._startup_handled = True
+        window = getattr(self.ui, "_win", None)
+        if not self._awake or (window is not None and not window.isVisible()):
+            return
+        if not get_brief_enabled():
+            return
 
-        # Inject last session context if available, falling back to the timestamped JSON archive
-        last = await asyncio.to_thread(pop_last_session)
-        prev_rec = None
-        if not last:
-            prev_rec = await asyncio.to_thread(
-                get_latest_previous_conversation,
-                exclude_conversation_id=self._conv_archive.conversation_id,
-                only_unreminded=True,
-            )
-            if prev_rec:
-                last = {
-                    "date": prev_rec.get("date", ""),
-                    "time": prev_rec.get("time", ""),
-                    "summary": prev_rec.get("summary", ""),
-                }
-                await asyncio.to_thread(mark_conversation_reminded, prev_rec.get("conversation_id", ""))
-        session_clause = ""
-        if last and last.get("summary"):
-            try:
-                _delta = (datetime.now() - datetime.strptime(last["date"], "%Y-%m-%d")).days
-                _when  = "earlier today" if _delta == 0 else ("yesterday" if _delta == 1 else f"{_delta} days ago")
-            except Exception:
-                _when = "last time"
-            _t_part = f" around {str(last.get('time', ''))[:5]}" if last.get("time") else ""
-            session_clause = (
-                f" Also briefly and naturally remind the Master that {_when}{_t_part}: {last['summary']}"
-            )
-
-        p1 = (
-            f"Greet the user warmly, mention it is {time_str}, and say you are fetching today's news now.{session_clause} "
-            f"Keep it to 2 short sentences max. Do not call any tools.{lang_clause}{name_clause}"
+        prompt = (
+            "[STARTUP_GREETING] Say only the following line verbatim in English. "
+            "Do not use tools or add anything. Then wait for the user.\n"
+            + STARTUP_GREETING
         )
-
-        # Clear the turn-done event so we can wait for Phase 1 to finish
-        if self._turn_done_event:
-            self._turn_done_event.clear()
-
         await self.session.send_client_content(
-            turns={"role": "user", "parts": [{"text": p1}]},
+            turns={"role": "user", "parts": [{"text": prompt}]},
             turn_complete=True,
         )
-        print("[F.R.I.D.A.Y.] Briefing phase 1 (greeting) sent.")
-
-        # ── Phase 2: fire as soon as Phase 1 audio is done ───────────────────
-        async def _deliver_news():
-            try:
-                lang_str = (f" Speak in {lang} unless the user has since "
-                            f"spoken another language, in which case use theirs."
-                            if lang else "")
-
-                # Wait for news fetch (already running) and Phase 1 turn-complete
-                # in parallel — whichever takes longer determines the wait time
-                news_done   = asyncio.wrap_future(news_future)
-                turn_waited = False
-                if self._turn_done_event:
-                    try:
-                        await asyncio.wait_for(self._turn_done_event.wait(), timeout=6.0)
-                        turn_waited = True
-                    except asyncio.TimeoutError:
-                        pass
-
-                # Extra buffer: turn_complete fires when Gemini finishes *generating*
-                # Phase 1, but audio may still be playing.  Waiting a beat here
-                # prevents Phase 2 audio from arriving while Phase 1 is mid-sentence
-                # (which sounds like a "repeated first response" to the user).
-                if turn_waited:
-                    await asyncio.sleep(0.8)
-                else:
-                    await asyncio.sleep(1.0)
-
-                try:
-                    news_text = await asyncio.wait_for(news_done, timeout=8.0)
-                except Exception as e:
-                    self.ui.write_log(f"SYS: News fetch timed out/failed: {e!r}")
-                    news_text = ""
-
-                if not self.session:
-                    return
-
-                failed = (not news_text) or news_text.startswith(
-                    ("No news found", "Search failed", "Please provide")
-                )
-                if not failed:
-                    # Show on UI content panel immediately
-                    self.ui.show_content("NEWS — top world news today", news_text)
-
-                    p2 = (
-                        f"[BRIEFING] Here are today's top news headlines:\n{news_text}\n\n"
-                        "Pick ONE headline, summarise it in one sentence, then say the full list "
-                        f"is displayed on screen. Do not call any tools.{lang_str}"
-                    )
-                else:
-                    self.ui.write_log(
-                        f"SYS: News unavailable — backend returned: {news_text[:120]!r}"
-                    )
-                    p2 = (
-                        "News headlines could not be fetched right now. "
-                        f"Let the user know briefly.{lang_str}"
-                    )
-
-                await self.session.send_client_content(
-                    turns={"role": "user", "parts": [{"text": p2}]},
-                    turn_complete=True,
-                )
-                print("[F.R.I.D.A.Y.] Briefing phase 2 (news) sent.")
-            except Exception as e:
-                print(f"[Briefing] Phase 2 error: {e}")
-                print(f"[F.R.I.D.A.Y.] Briefing phase 2 failed: {e}")
-                self.ui.write_log("SYS: Could not fetch the news for the briefing.")
-
-        asyncio.create_task(_deliver_news())
 
     # ── Session memory ──────────────────────────────────────────────────────────
 
@@ -2905,14 +2772,7 @@ class FridayLive:
                     if self._dashboard:
                         tg.create_task(self._relay_phone_audio())
 
-                    # Morning briefing — fires once per process launch (if enabled).
-                    # Skipped in wake-word mode: it comes up asleep, and a briefing
-                    # would mean talking while "asleep".
-                    # Skip intrusive audio morning briefing when launched quietly in tray (--background)
-                    if getattr(getattr(self.ui, "_win", None), "isVisible", lambda: True)():
-                        if not self._briefing_sent and get_brief_enabled() and self._awake:
-                            self._briefing_sent = True
-                            tg.create_task(self._send_startup_briefing())
+                    await self._send_startup_greeting()
 
             except KeyboardInterrupt:
                 raise
