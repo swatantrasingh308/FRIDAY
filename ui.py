@@ -3648,6 +3648,8 @@ class MainWindow(QMainWindow):
         self._ready = self._check_config()
         if not self._ready:
             self._show_setup()
+        elif self._friday_web is not None:
+            QTimer.singleShot(600, lambda: self._friday_web.launch_window(fullscreen="--fullscreen" in sys.argv))
 
         sc_mute = QShortcut(QKeySequence("F4"), self)
         sc_mute.activated.connect(self._toggle_mute)
@@ -6306,15 +6308,36 @@ class MainWindow(QMainWindow):
     def _handle_friday_command(self, text: str, files: list[str] | None = None) -> None:
         if not text:
             return
-        if self._friday_web is not None:
-            self._friday_web.push_log(f"YOU: {text}")
+        # Note: React UI already logs "YOU: <text>" on submit; do not duplicate it here.
+        attached = [str(p) for p in (files or []) if p and Path(str(p)).is_file()]
+        if attached:
+            try:
+                self.current_file = Path(attached[-1])
+            except Exception:
+                pass
+            if len(attached) == 1:
+                prompt = f"{text}\n[Attached file: {attached[0]}]"
+            else:
+                joined = "\n".join(f"- {p}" for p in attached)
+                prompt = f"{text}\n[Attached files:\n{joined}]"
+        else:
+            prompt = text
         if self.on_text_command:
-            threading.Thread(target=self.on_text_command, args=(text,), daemon=True).start()
+            threading.Thread(target=self.on_text_command, args=(prompt,), daemon=True).start()
         elif self._friday_web is not None:
             self._friday_web.push_log("SYS: Assistant backend is still initializing.")
 
+    def _raise_host_for_overlay(self) -> None:
+        try:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+        except Exception:
+            pass
+
     def _handle_friday_action(self, key: str) -> None:
         k = (key or "").strip().lower()
+        overlay_keys = {"remote", "settings", "wake", "memory", "intelligence", "windows", "plugins"}
         handlers = {
             "remote": self._open_remote,
             "fullscreen": self._toggle_fullscreen,
@@ -6333,14 +6356,35 @@ class MainWindow(QMainWindow):
         if fn is None:
             return
         try:
+            if k in overlay_keys:
+                self._raise_host_for_overlay()
             fn()
         except Exception as e:
             if self._friday_web is not None:
                 self._friday_web.push_log(f"SYS: Action '{k}' failed: {e}")
 
     def _handle_friday_feedback(self, fb_type: str, entry: dict | None = None) -> None:
-        if fb_type in ("up", "down", "good", "bad", "like", "dislike", "star", "save", "correct", "remember", "forget", "regenerate"):
+        mapping = {
+            "helpful": "thumbs_up",
+            "up": "thumbs_up",
+            "good": "thumbs_up",
+            "like": "thumbs_up",
+            "thumbs_up": "thumbs_up",
+            "not-helpful": "thumbs_down",
+            "down": "thumbs_down",
+            "bad": "thumbs_down",
+            "dislike": "thumbs_down",
+            "thumbs_down": "thumbs_down",
+        }
+        mapped = mapping.get(str(fb_type or "").strip().lower())
+        if mapped:
             try:
+                self._on_feedback_action(mapped)
+            except Exception:
+                pass
+        elif fb_type in ("correct", "remember", "forget", "regenerate"):
+            try:
+                self._raise_host_for_overlay()
                 self._on_feedback_action(fb_type)
             except Exception:
                 pass
@@ -6657,6 +6701,8 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self._ready = True
+        if getattr(self, "_friday_web", None) is not None:
+            QTimer.singleShot(300, lambda: self._friday_web.launch_window(fullscreen="--fullscreen" in sys.argv))
         if self._overlay:
             self._overlay.hide()
             self._overlay = None

@@ -1,31 +1,29 @@
 """
-F.R.I.D.A.Y. Holographic WebGL2 Dashboard Bridge (loopback HTTP + SSE).
+F.R.I.D.A.Y. Native Desktop WebView2 Dashboard (NO external web browser).
 
 Serves the built React + Three.js frontend (friday_ui/dist) over a
-loopback-only ephemeral HTTP server with real-time Server-Sent Events (SSE)
-and opens it in a dedicated frameless Microsoft Edge / Chromium WebGL2
-desktop app window (--app=http://127.0.0.1:<port>/).
-
-This avoids the QtWebEngine 0xC0000409 native crash on Windows 11 26300 while
-keeping 100% hardware-accelerated WebGL2, real-time lip-sync visemes, and
-every existing PyQt6 overlay and backend service intact.
+loopback-only ephemeral HTTP + SSE server and opens it inside a native
+Windows WebView2 desktop window via pywebview (launched as a lightweight
+child process using the same Python / FRIDAY.exe binary so it never conflicts
+with the PyQt6 event loop and never opens Chrome/Edge browser windows).
 """
 from __future__ import annotations
 
-import functools
 import http.server
 import json
 import mimetypes
 import os
 import queue
-import shutil
+import re
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import parse_qs, urlparse
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QFont
@@ -50,18 +48,34 @@ def find_friday_dist_dir() -> Optional[Path]:
     return None
 
 
-def _find_app_browser() -> Optional[str]:
-    """Locate Microsoft Edge or Google Chrome for dedicated --app WebGL2 window."""
-    candidates = [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    ]
-    for c in candidates:
-        if Path(c).is_file():
-            return c
-    return shutil.which("msedge") or shutil.which("chrome")
+def run_webview_window(url: str, fullscreen: bool = False) -> int:
+    """Entry point for the native WebView2 child window (no web browser)."""
+    import webview
+
+    window = webview.create_window(
+        title="F.R.I.D.A.Y. — DIMISI TECHNOLOGIES PVT LTD",
+        url=url,
+        width=1586,
+        height=992,
+        min_size=(1024, 640),
+        background_color="#070d14",
+        fullscreen=fullscreen,
+        text_select=True,
+    )
+    storage_dir = Path(os.environ.get("LOCALAPPDATA", ".")) / "DIMISI" / "FRIDAY" / "webview2_data"
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    webview.start(
+        gui="edgechromium",
+        private_mode=False,
+        storage_path=str(storage_dir),
+    )
+    return 0
+
+
+def _sanitize_filename(name: str) -> str:
+    base = Path(name or "attachment.bin").name
+    clean = re.sub(r"[^A-Za-z0-9._\- ]", "_", base).strip()
+    return clean or "attachment.bin"
 
 
 def _parse_log_line(raw: str) -> tuple[str, str]:
@@ -127,7 +141,7 @@ class _ReusableTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 class _FridayHTTPServer:
-    """Loopback-only HTTP + SSE server serving friday_ui/dist and host API."""
+    """Loopback-only HTTP + SSE + file upload server serving friday_ui/dist."""
 
     def __init__(
         self,
@@ -142,6 +156,8 @@ class _FridayHTTPServer:
         self._on_command = on_command
         self._on_action = on_action
         self._on_feedback = on_feedback
+        self._upload_dir = Path(tempfile.gettempdir()) / "friday_uploads"
+        self._upload_dir.mkdir(parents=True, exist_ok=True)
 
         bridge_ref = self
 
@@ -183,7 +199,7 @@ class _FridayHTTPServer:
                     return {}
 
             def do_GET(self) -> None:  # noqa: N802
-                req_path = (self.path or "/").split("?", 1)[0]
+                req_path = urlparse(self.path or "/").path
                 if req_path == "/api/health":
                     self._send_json(200, {"ok": True, "host": True, "assistant": "F.R.I.D.A.Y."})
                     return
@@ -213,7 +229,25 @@ class _FridayHTTPServer:
                 super().do_GET()
 
             def do_POST(self) -> None:  # noqa: N802
-                req_path = (self.path or "/").split("?", 1)[0]
+                parsed = urlparse(self.path or "/")
+                req_path = parsed.path
+                if req_path == "/api/upload":
+                    length = int(self.headers.get("Content-Length", "0") or "0")
+                    if length <= 0 or length > 50 * 1024 * 1024:
+                        self._send_json(400, {"ok": False, "error": "Invalid file size (max 50 MB)."})
+                        return
+                    qs = parse_qs(parsed.query)
+                    raw_name = (qs.get("name") or ["attachment.bin"])[0]
+                    safe_name = _sanitize_filename(raw_name)
+                    target = bridge_ref._upload_dir / f"{int(time.time() * 1000)}_{safe_name}"
+                    try:
+                        data = self.rfile.read(length)
+                        target.write_bytes(data)
+                        self._send_json(200, {"ok": True, "path": str(target), "name": safe_name})
+                    except Exception as e:
+                        self._send_json(500, {"ok": False, "error": str(e)})
+                    return
+
                 body = self._read_json()
                 if req_path == "/api/command":
                     text = str(body.get("text", "")).strip()
@@ -259,15 +293,13 @@ class _FridayHTTPServer:
             pass
 
 
-# Kept for backwards compatibility with any caller checking this flag
 WEBENGINE_AVAILABLE = True
 
 
 class FridayWebView(QWidget):
     """
-    Hosts the loopback HTTP+SSE bridge for the F.R.I.D.A.Y. WebGL2 dashboard
-    and automatically launches the dedicated Edge/Chrome --app desktop window.
-    Provides a clean launcher widget inside the PyQt6 host window as well.
+    Hosts the loopback HTTP+SSE+Upload bridge for the F.R.I.D.A.Y. WebGL2 UI
+    and opens it inside a native pywebview WebView2 desktop window (NOT a web browser).
     """
 
     _cmd_sig = pyqtSignal(str, object)
@@ -286,9 +318,8 @@ class FridayWebView(QWidget):
         self._on_action = on_action
         self._on_feedback = on_feedback
         self._last_level_ts = 0.0
-        self._last_viseme_ts = 0.0
         self._hub = _EventHub()
-        self._browser_proc: Optional[subprocess.Popen] = None
+        self._ui_proc: Optional[subprocess.Popen] = None
 
         dist_dir = find_friday_dist_dir()
         if dist_dir is None:
@@ -306,7 +337,7 @@ class FridayWebView(QWidget):
             on_feedback=lambda t, e: self._fb_sig.emit(t, e),
         )
 
-        # Clean fallback launcher UI inside the PyQt6 host shell
+        # Clean status/re-open panel inside the PyQt6 host window
         self.setStyleSheet("background: #070d14; color: #edf7fb;")
         lay = QVBoxLayout(self)
         lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -318,13 +349,13 @@ class FridayWebView(QWidget):
         title.setStyleSheet("color: #ffc267; letter-spacing: 8px;")
         lay.addWidget(title)
 
-        sub = QLabel(f"Holographic WebGL2 Dashboard active at {self._server.url}")
+        sub = QLabel(f"Native WebView2 HUD ready ({self._server.url})")
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sub.setFont(QFont("Consolas", 10))
         sub.setStyleSheet("color: #62e8ff;")
         lay.addWidget(sub)
 
-        btn = QPushButton("OPEN F.R.I.D.A.Y. HOLOGRAPHIC HUD")
+        btn = QPushButton("OPEN F.R.I.D.A.Y. HUD WINDOW")
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setFont(QFont("Segoe UI", 11, QFont.Weight.Bold))
         btn.setStyleSheet("""
@@ -341,32 +372,22 @@ class FridayWebView(QWidget):
         btn.clicked.connect(lambda: self.launch_window(fullscreen=False))
         lay.addWidget(btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        # Automatically open the dedicated Edge/Chrome WebGL2 desktop window after startup
-        QTimer.singleShot(600, lambda: self.launch_window(fullscreen=True))
+        # Launch is triggered by MainWindow once API key setup is complete (or manually via button).
 
-    def launch_window(self, fullscreen: bool = True) -> None:
-        if self._browser_proc is not None and self._browser_proc.poll() is None:
+    def launch_window(self, fullscreen: bool = False) -> None:
+        if self._ui_proc is not None and self._ui_proc.poll() is None:
             return
-        browser = _find_app_browser()
-        if not browser:
-            return
-        profile_dir = Path(os.environ.get("LOCALAPPDATA", ".")) / "DIMISI" / "FRIDAY" / "ui_profile"
-        profile_dir.mkdir(parents=True, exist_ok=True)
-        args = [
-            browser,
-            f"--app={self._server.url}",
-            f"--user-data-dir={profile_dir}",
-            "--window-size=1586,992",
-            "--disable-features=TranslateUI",
-            "--no-first-run",
-            "--no-default-browser-check",
-        ]
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable, "--friday-webview", self._server.url]
+        else:
+            main_py = str(Path(__file__).resolve().parent / "main.py")
+            cmd = [sys.executable, main_py, "--friday-webview", self._server.url]
         if fullscreen:
-            args.append("--start-fullscreen")
+            cmd.append("--fullscreen")
         try:
-            self._browser_proc = subprocess.Popen(args)
+            self._ui_proc = subprocess.Popen(cmd)
         except Exception as e:
-            print(f"[FRIDAY UI] Could not launch app window: {e}")
+            print(f"[FRIDAY UI] Could not launch native WebView2 window: {e}")
 
     def _dispatch_command(self, text: str, files: object) -> None:
         if self._on_command is not None:
@@ -401,40 +422,40 @@ class FridayWebView(QWidget):
         })
 
     def push_viseme_batch(self, frames, hop: float, at: float) -> None:
-        """Forward (level, openness, width) viseme schedule to WebGL2 over SSE."""
+        """Forward full (level, openness, width) viseme schedule over SSE."""
         if not frames:
             return
-        now = time.monotonic()
-        if now - self._last_viseme_ts < 0.04:
-            return
-        self._last_viseme_ts = now
         try:
-            first = frames[0]
-            if isinstance(first, (list, tuple)) and len(first) >= 3:
-                level, openness, width = float(first[0]), float(first[1]), float(first[2])
-            elif isinstance(first, (list, tuple)) and len(first) == 1:
-                level = openness = float(first[0])
-                width = 0.0
-            else:
-                level = openness = float(first)
-                width = 0.0
-            dur_ms = max(80, int(max(0.02, float(hop)) * len(frames) * 1000))
+            packed = []
+            for fr in frames[:32]:
+                if isinstance(fr, (list, tuple)) and len(fr) >= 3:
+                    level, openness, width = float(fr[0]), float(fr[1]), float(fr[2])
+                elif isinstance(fr, (list, tuple)) and len(fr) == 1:
+                    level = openness = float(fr[0])
+                    width = 0.0
+                else:
+                    level = openness = float(fr)
+                    width = 0.0
+                packed.append({
+                    "open": max(0.0, min(1.0, openness)),
+                    "width": max(-0.5, min(0.5, width - 0.5)),
+                    "round": max(0.0, min(1.0, max(0.0, 0.55 - width) * 1.4)),
+                    "energy": max(0.0, min(1.0, level)),
+                })
+            if not packed:
+                return
             self._hub.publish({
                 "type": "viseme",
-                "shape": True,
-                "open": max(0.0, min(1.0, openness)),
-                "width": max(-0.5, min(0.5, (width - 0.5))),
-                "round": max(0.0, min(1.0, max(0.0, 0.55 - width) * 1.4)),
-                "energy": max(0.0, min(1.0, level)),
-                "durationMs": min(600, dur_ms),
+                "frames": packed,
+                "hop": max(0.02, float(hop)),
             })
         except Exception:
             pass
 
     def shutdown(self) -> None:
-        if self._browser_proc is not None and self._browser_proc.poll() is None:
+        if self._ui_proc is not None and self._ui_proc.poll() is None:
             try:
-                self._browser_proc.terminate()
+                self._ui_proc.terminate()
             except Exception:
                 pass
         if self._server is not None:

@@ -44,7 +44,7 @@ def _default_models_root() -> Path:
     if getattr(sys, "frozen", False):
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
-            return Path(local_app) / "DIMISI" / "F.R.I.D.A.Y." / "wake_models"
+            return Path(local_app) / "DIMISI" / "FRIDAY" / "wake_models"
         return Path(sys.executable).resolve().parent / "config" / "wake_models"
     return Path(__file__).resolve().parent.parent / "config" / "wake_models"
 
@@ -55,6 +55,8 @@ MODELS_ROOT = _default_models_root()
 def normalize_phrase(phrase: str) -> str:
     s = unicodedata.normalize("NFKC", str(phrase or "")).casefold().strip()
     s = re.sub(r"\[\s*unk\s*\]", " ", s, flags=re.IGNORECASE)
+    # Collapse dotted acronyms like "F.R.I.D.A.Y." -> "friday" so Vosk matches them
+    s = re.sub(r"\b[a-z](?:\.[a-z])+\.?\b", lambda m: m.group(0).replace(".", ""), s)
     s = re.sub(r"[^\w\s\u0900-\u097F]", " ", s, flags=re.UNICODE)
     return re.sub(r"\s+", " ", s).strip()
 

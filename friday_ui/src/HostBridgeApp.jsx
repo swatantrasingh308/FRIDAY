@@ -3,27 +3,45 @@ import FridayDashboard from './FridayDashboard.jsx';
 
 /**
  * Connects FridayDashboard to the native Python host over loopback HTTP + SSE.
- * Works natively inside the dedicated Edge WebGL2 desktop app window with zero
- * QtWebEngine dependency. Falls back gracefully to standalone demo mode if no
- * host server is responding (e.g., static preview).
+ * Features:
+ *   - Auto-reconnecting Server-Sent Events stream (log, state, audioLevel, full viseme batches)
+ *   - Real file uploads via /api/upload so Python backend receives actual file paths
+ *   - Native fullscreen handling inside the app window
+ *   - Graceful standalone demo fallback when no host server is present
  */
 export default function HostBridgeApp() {
   const apiRef = useRef(null);
+  const visemeTimersRef = useRef([]);
   const [hostConnected, setHostConnected] = useState(false);
+
+  const clearVisemeTimers = useCallback(() => {
+    for (const id of visemeTimersRef.current) clearTimeout(id);
+    visemeTimersRef.current = [];
+  }, []);
 
   useEffect(() => {
     let closed = false;
     let es = null;
+    let reconnectTimer = null;
+    let retryMs = 800;
 
-    async function checkAndConnect() {
+    async function connect() {
+      if (closed) return;
       try {
         const res = await fetch('/api/health', { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
         if (!data?.host || closed) return;
         setHostConnected(true);
+        retryMs = 800;
 
         es = new EventSource('/api/events');
+        es.onopen = () => {
+          if (!closed) {
+            setHostConnected(true);
+            retryMs = 800;
+          }
+        };
         es.onmessage = (ev) => {
           try {
             const msg = JSON.parse(ev.data);
@@ -31,12 +49,33 @@ export default function HostBridgeApp() {
             if (msg.type === 'log') {
               window.dispatchEvent(new CustomEvent('friday:log', { detail: { role: msg.role || 'SYS', text: msg.text || '' } }));
             } else if (msg.type === 'state') {
-              window.dispatchEvent(new CustomEvent('friday:state', { detail: { state: msg.state || 'idle' } }));
+              const st = String(msg.state || 'idle').toLowerCase();
+              if (st === 'idle' || st === 'sleeping' || st === 'muted' || st === 'standby') {
+                clearVisemeTimers();
+              }
+              window.dispatchEvent(new CustomEvent('friday:state', { detail: { state: st } }));
             } else if (msg.type === 'audioLevel') {
               window.dispatchEvent(new CustomEvent('friday:audioLevel', { detail: { level: msg.level ?? 0 } }));
             } else if (msg.type === 'viseme') {
               if (msg.end) {
+                clearVisemeTimers();
                 apiRef.current?.stop?.();
+              } else if (Array.isArray(msg.frames) && msg.frames.length > 0) {
+                // Schedule entire viseme batch on exact hop cadence for smooth lip-sync
+                clearVisemeTimers();
+                const hopMs = Math.max(20, Number(msg.hop || 0.04) * 1000);
+                msg.frames.forEach((fr, idx) => {
+                  const timerId = setTimeout(() => {
+                    apiRef.current?.pushShape?.(
+                      fr.open ?? 0,
+                      fr.width ?? 0,
+                      fr.round ?? 0,
+                      fr.energy ?? 0,
+                      Math.max(80, hopMs * 2.2)
+                    );
+                  }, Math.round(idx * hopMs));
+                  visemeTimersRef.current.push(timerId);
+                });
               } else if (msg.shape) {
                 apiRef.current?.pushShape?.(
                   msg.open ?? 0,
@@ -52,35 +91,65 @@ export default function HostBridgeApp() {
           } catch {}
         };
         es.onerror = () => {
+          try { es?.close(); } catch {}
+          es = null;
           if (!closed) {
             setHostConnected(false);
+            reconnectTimer = setTimeout(connect, retryMs);
+            retryMs = Math.min(8000, Math.round(retryMs * 1.5));
           }
         };
       } catch {
-        // Standalone static preview — stay in demo mode cleanly
+        // Standalone static preview or temporary restart — retry quietly if we were connected
       }
     }
 
-    checkAndConnect();
+    connect();
     return () => {
       closed = true;
+      clearVisemeTimers();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       try { es?.close(); } catch {}
     };
-  }, []);
+  }, [clearVisemeTimers]);
 
   const handleReady = useCallback((api) => {
     apiRef.current = api;
     window.fridayApi = api;
   }, []);
 
+  const uploadFile = async (file, signal) => {
+    const buf = await file.arrayBuffer();
+    const res = await fetch('/api/upload?name=' + encodeURIComponent(file.name || 'attachment.bin'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: buf,
+      signal,
+    });
+    if (!res.ok) throw new Error(`Upload failed (${res.status})`);
+    const data = await res.json();
+    return data?.path || '';
+  };
+
   const handleCommand = useCallback(async (text, { files, signal } = {}) => {
     if (signal?.aborted) return undefined;
     try {
-      const names = (files || []).map((f) => f?.name || '').filter(Boolean);
+      const savedPaths = [];
+      for (const f of files || []) {
+        if (f && typeof f.arrayBuffer === 'function') {
+          try {
+            const p = await uploadFile(f, signal);
+            if (p) savedPaths.push(p);
+          } catch (uploadErr) {
+            if (signal?.aborted) return undefined;
+            window.dispatchEvent(new CustomEvent('friday:log', { detail: { role: 'SYS', text: `Attachment '${f.name}' failed: ${uploadErr.message}` } }));
+          }
+        }
+      }
       const res = await fetch('/api/command', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, files: names }),
+        body: JSON.stringify({ text, files: savedPaths }),
         signal,
       });
       if (!res.ok) {
@@ -95,6 +164,15 @@ export default function HostBridgeApp() {
   }, []);
 
   const handleAction = useCallback(async (key) => {
+    if (key === 'fullscreen') {
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await document.documentElement.requestFullscreen();
+        return true;
+      } catch {
+        return false;
+      }
+    }
     try {
       const res = await fetch('/api/action', {
         method: 'POST',
@@ -116,12 +194,13 @@ export default function HostBridgeApp() {
   }, []);
 
   const handleStop = useCallback(() => {
+    clearVisemeTimers();
     fetch('/api/action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ key: 'stop' }),
     }).catch(() => {});
-  }, []);
+  }, [clearVisemeTimers]);
 
   return (
     <FridayDashboard

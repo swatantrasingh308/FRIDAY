@@ -44,7 +44,8 @@ hiddenimports = list(set(
     [
         "ui", "ui_theme", "ui_widgets", "ui_intelligence", "ui_animations",
         "ui_windows_skills", "ui_wake_settings", "ui_audio_intelligence",
-        "ui_lifecycle_win32", "ui_friday_web", "core.logger", "core.secret_store",
+        "ui_lifecycle_win32", "ui_friday_web", "webview", "pythonnet", "clr_loader",
+        "bottle", "proxy_tools", "core.logger", "core.secret_store",
         "core.desktop_lifecycle", "core.custom_wake",
         "core.smart_switcher", "core.chrome_bridge", "core.native_host",
         "core.audio_intelligence", "pyaudiowpatch", "keyring",

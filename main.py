@@ -24,6 +24,13 @@ if _platform.system() == "Windows":
 # nothing and makes the app launch the same way in every locale.
 import sys as _sys
 
+# Fast-path child process: native WebView2 F.R.I.D.A.Y. desktop window (no web browser)
+if "--friday-webview" in _sys.argv:
+    _idx = _sys.argv.index("--friday-webview")
+    if _idx + 1 < len(_sys.argv):
+        from ui_friday_web import run_webview_window
+        raise SystemExit(run_webview_window(_sys.argv[_idx + 1], fullscreen="--fullscreen" in _sys.argv))
+
 for _stream in ("stdout", "stderr"):
     try:
         _s = getattr(_sys, _stream, None)

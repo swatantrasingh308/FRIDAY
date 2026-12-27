@@ -271,7 +271,7 @@ Launching a second instance automatically signals the running primary instance v
 - **Desktop icon still shows the old icon:** Rebuild `FRIDAY.exe` after closing any running instance, run the `SHChangeNotify` + `ie4uinit.exe -show` commands above, or press `F5` on the Desktop.
 - **PyInstaller fails with `PermissionError: Access is denied: dist\FRIDAY\FRIDAY.exe`:** Close F.R.I.D.A.Y. completely via **Tray → Quit Completely** before rebuilding.
 - **Browser automation unavailable:** Run `.\.venv\Scripts\python.exe -m playwright install chromium firefox`.
-- **Gemini authentication error:** Check internet connectivity, verify your API key in Google AI Studio, and re-enter it in F.R.I.D.A.Y..
+- **Gemini authentication error:** Check internet connectivity, verify your API key in Google AI Studio, and re-enter it in F.R.I.D.A.Y.
 - **Ignore `pynvml` `FutureWarning`:** Upstream deprecation notice from `pynvml`; safe to ignore unless switching to `nvidia-ml-py`.
 
 ---
