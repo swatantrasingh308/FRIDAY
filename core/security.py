@@ -62,9 +62,9 @@ def user_data_dir() -> Path:
     """Persistent per-user directory that survives app rebuilds & directory moves."""
     if os.name == "nt":
         root = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
-        path = root / "DIMISI" / "F.R.I.D.A.Y."
+        path = root / "DIMISI" / "FRIDAY"
     elif os.uname().sysname == "Darwin":  # pragma: no cover
-        path = Path.home() / "Library" / "Application Support" / "DIMISI" / "F.R.I.D.A.Y."
+        path = Path.home() / "Library" / "Application Support" / "DIMISI" / "FRIDAY"
     else:  # pragma: no cover
         root = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
         path = root / "dimisi" / "friday"
