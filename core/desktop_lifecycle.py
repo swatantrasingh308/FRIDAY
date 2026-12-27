@@ -1,5 +1,5 @@
 """
-Windows 11 desktop application lifecycle helpers for JERRY:
+Windows 11 desktop application lifecycle helpers for F.R.I.D.A.Y.:
 - Command-line activation flags: --fullscreen | --background | --settings
 - Single-instance lock + restricted local IPC (user-scoped QLocalServer)
 - Per-user Windows sign-in startup registration (--background, HKCU Run)
@@ -24,7 +24,7 @@ from PyQt6.QtCore import QByteArray, QObject, QRect, pyqtSignal
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 
 
-APP_RUN_KEY_NAME = "JERRY_DIMISI_Assistant"
+APP_RUN_KEY_NAME = "FRIDAY_DIMISI_Assistant"
 ALLOWED_ACTIONS = {"fullscreen", "background", "settings", "activate"}
 
 
@@ -45,8 +45,8 @@ def parse_launch_args(argv: list[str] | None = None) -> dict[str, bool]:
 
 def _ipc_server_name() -> str:
     user = getpass.getuser() or "user"
-    tag = hashlib.blake2b(f"jerry_dimisi_{user}".encode("utf-8"), digest_size=6).hexdigest()
-    return f"JerryDimisi_{tag}"
+    tag = hashlib.blake2b(f"friday_dimisi_{user}".encode("utf-8"), digest_size=6).hexdigest()
+    return f"FridayDimisi_{tag}"
 
 
 class SingleInstanceGuard(QObject):
@@ -165,15 +165,15 @@ def get_windows_desktop_dir() -> Path:
 
 def resolve_app_executable() -> tuple[str, str, str]:
     """Return (target_exe, default_args, working_dir) for the current install.
-    Prefers a frozen GUI executable (`Jerry.exe`) when packaged."""
+    Prefers a frozen GUI executable (`FRIDAY.exe`) when packaged."""
     if getattr(sys, "frozen", False):
         exe = Path(sys.executable).resolve()
         return str(exe), "--fullscreen", str(exe.parent)
 
-    # Check if a packaged dist/*/Jerry/Jerry.exe exists alongside the repo (preferring newest release dir)
+    # Check if a packaged dist/*/F.R.I.D.A.Y./FRIDAY.exe exists alongside the repo (preferring newest release dir)
     base = Path(__file__).resolve().parent.parent
     for dist_name in ("dist_v4", "dist_v3", "dist_v2", "dist", "dist_release"):
-        dist_exe = base / dist_name / "Jerry" / "Jerry.exe"
+        dist_exe = base / dist_name / "F.R.I.D.A.Y." / "FRIDAY.exe"
         if dist_exe.is_file():
             return str(dist_exe), "--fullscreen", str(dist_exe.parent)
 
@@ -186,7 +186,7 @@ def resolve_app_executable() -> tuple[str, str, str]:
 
 
 def create_or_repair_desktop_shortcut(
-    assistant_name: str = "Jerry",
+    assistant_name: str = "F.R.I.D.A.Y.",
     icon_path: str | Path | None = None,
     desktop_dir: Path | None = None,
     target_override: tuple[str, str, str] | None = None,
@@ -197,13 +197,13 @@ def create_or_repair_desktop_shortcut(
 
     desk = desktop_dir or get_windows_desktop_dir()
     desk.mkdir(parents=True, exist_ok=True)
-    safe_name = "".join(ch for ch in (assistant_name or "Jerry") if ch not in '<>:"/\\|?*').strip() or "Jerry"
+    safe_name = "".join(ch for ch in (assistant_name or "F.R.I.D.A.Y.") if ch not in '<>:"/\\|?*').strip() or "F.R.I.D.A.Y."
     lnk_path = desk / f"{safe_name}.lnk"
 
     target, args, work_dir = target_override or resolve_app_executable()
     if icon_path is None:
         base = Path(__file__).resolve().parent.parent
-        ico = base / "config" / "jerry.ico"
+        ico = base / "config" / "friday.ico"
         icon_loc = str(ico) if ico.is_file() else target
     else:
         icon_loc = str(icon_path)
@@ -286,7 +286,7 @@ def default_launch_wake_config() -> dict[str, Any]:
         "return_to_tray_after_wake": True,
         "keep_open_after_wake": False,
         "voice_wake_enabled": False,
-        "wake_phrase": "Hey Jerry",
+        "wake_phrase": "Hey F.R.I.D.A.Y.",
         "wake_alternatives": [],
         "wake_language": "en-US",
         "wake_sensitivity": 0.65,
@@ -302,8 +302,8 @@ def default_launch_wake_config() -> dict[str, Any]:
 def _user_launch_wake_path() -> Path:
     local_app = os.environ.get("LOCALAPPDATA")
     if local_app:
-        return Path(local_app) / "DIMISI" / "JERRY" / "launch_wake.json"
-    return Path.home() / ".jerry_launch_wake.json"
+        return Path(local_app) / "DIMISI" / "F.R.I.D.A.Y." / "launch_wake.json"
+    return Path.home() / ".friday_launch_wake.json"
 
 
 def _candidate_repo_config() -> Path | None:
@@ -369,7 +369,7 @@ def save_launch_wake_config(config_path: Path, updates: dict[str, Any]) -> dict[
     cur.update(updates)
     data["launch_wake"] = cur
     config_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    # Sync app-level settings to %LOCALAPPDATA%\DIMISI\JERRY\launch_wake.json cleanly
+    # Sync app-level settings to %LOCALAPPDATA%\DIMISI\FRIDAY\launch_wake.json cleanly
     # (skipped for isolated temp unit test paths)
     if is_app_cfg:
         try:

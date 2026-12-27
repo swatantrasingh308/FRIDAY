@@ -68,7 +68,7 @@ def voice_profile(parameters: dict | None = None, player=None, **_kwargs) -> str
 TOOL = {
     "name": "voice_profile",
     "description": (
-        "List, select, create, customize, or delete JERRY voice profiles (controls Live voice, "
+        "List, select, create, customize, or delete F.R.I.D.A.Y. voice profiles (controls Live voice, "
         "offline TTS voice, speaking speed, tone style, and verbosity)."
     ),
     "parameters": {

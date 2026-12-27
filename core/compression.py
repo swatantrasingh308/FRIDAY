@@ -1,5 +1,5 @@
 """
-Efficient Data Compression Utilities for JERRY.
+Efficient Data Compression Utilities for F.R.I.D.A.Y..
 
 Supports:
 - Adaptive byte & JSON payload compression using zstd (`pyzstd` when present)

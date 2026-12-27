@@ -1,9 +1,9 @@
-// JERRY Companion MV3 Service Worker
+// F.R.I.D.A.Y. Companion MV3 Service Worker
 // - Maintains per-profile MRU live tab order (distinct tab IDs; ignores incognito).
 // - Handles narrow commands from native host ONLY (never clicks Join / never runs arbitrary JS).
 // - Captures selected Google Meet tab audio ONLY after explicit user gesture from popup.
 
-const HOST_NAME = "com.dimisi.jerry.companion";
+const HOST_NAME = "com.dimisi.friday.companion";
 let port = null;
 let profileId = "default";
 let tabMru = [];           // newest-first array of tab IDs
@@ -57,9 +57,9 @@ function sendPing() {
 }
 
 // MV3-safe periodic wake/reconnect (replaces setInterval killed on SW suspend)
-chrome.alarms.create("jerry_keepalive", { periodInMinutes: 0.5 });
+chrome.alarms.create("friday_keepalive", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === "jerry_keepalive") sendPing();
+  if (alarm.name === "friday_keepalive") sendPing();
 });
 
 function recordTab(tabId) {
@@ -219,7 +219,7 @@ async function handleHostCommand(msg) {
       return reply({
         ok: false,
         status: "CONNECTOR_REQUIRED",
-        message: "Click the JERRY Companion icon in Chrome and press 'Listen to this Meet tab' to authorize audio capture.",
+        message: "Click the F.R.I.D.A.Y. Companion icon in Chrome and press 'Listen to this Meet tab' to authorize audio capture.",
       });
     }
 

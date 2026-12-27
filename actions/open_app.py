@@ -1,5 +1,5 @@
 """
-Smart Application & Window Launcher Tool for JERRY (`open_app`).
+Smart Application & Window Launcher Tool for F.R.I.D.A.Y. (`open_app`).
 
 Replaces unconditional launching with `core.smart_switcher.SmartSwitcher`:
   - Checks live MRU windows FIRST before ever spawning another process/window.
@@ -55,7 +55,7 @@ def _launch_linux(app_name: str) -> bool:
 
 
 def _is_self_app_target(app_name: str, intent_text: str) -> bool:
-    targets = {"jerry", "jarvis", "dimisi jerry"}
+    targets = {"friday", "jarvis", "dimisi friday"}
     try:
         from memory.config_manager import get_assistant_name
         aname = (get_assistant_name() or "").strip().casefold()
@@ -88,20 +88,20 @@ def open_app(
     if _is_self_app_target(app_name, intent_text) and not project and not tab_query:
         if player is not None and hasattr(player, "activate_window"):
             player.activate_window()
-            return "Jerry window is now open and active."
+            return "F.R.I.D.A.Y. window is now open and active."
         if _SYSTEM == "Windows":
             from core.desktop_lifecycle import get_windows_desktop_dir, resolve_app_executable
-            lnk = get_windows_desktop_dir() / "Jerry.lnk"
+            lnk = get_windows_desktop_dir() / "FRIDAY.lnk"
             try:
                 import os as _os
                 if lnk.is_file():
                     _os.startfile(str(lnk))
-                    return "Opened Jerry via Desktop shortcut."
+                    return "Opened F.R.I.D.A.Y. via Desktop shortcut."
                 exe, args, cwd = resolve_app_executable()
                 subprocess.Popen([exe, args] if args else [exe], cwd=cwd)
-                return "Launched Jerry."
+                return "Launched F.R.I.D.A.Y.."
             except Exception as e:
-                return f"Could not open Jerry: {e}"
+                return f"Could not open F.R.I.D.A.Y.: {e}"
 
     utterance = intent_text or (f"open {app_name}" if app_name else "")
     if not utterance:

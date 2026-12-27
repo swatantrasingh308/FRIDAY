@@ -1,8 +1,8 @@
 """
-Permission-gated Continuous Screen Vision helpers for JERRY.
+Permission-gated Continuous Screen Vision helpers for F.R.I.D.A.Y..
 
 Continuous screen streaming only runs when Master explicitly permits it
-(`allow_continuous_screen`), JERRY is awake and unmuted, and the foreground
+(`allow_continuous_screen`), F.R.I.D.A.Y. is awake and unmuted, and the foreground
 window is not a sensitive screen (passwords, banking, incognito, etc.).
 """
 from __future__ import annotations

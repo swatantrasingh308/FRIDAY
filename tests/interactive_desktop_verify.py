@@ -1,5 +1,5 @@
 """
-Runnable interactive desktop verification checklist for JERRY on Windows 11.
+Runnable interactive desktop verification checklist for F.R.I.D.A.Y. on Windows 11.
 Run from an active user desktop session (NOT a headless service shell):
     python tests/interactive_desktop_verify.py
 """
@@ -19,7 +19,7 @@ from core.smart_switcher import Win32WindowBackend
 
 
 def main() -> int:
-    print("=== JERRY INTERACTIVE DESKTOP VERIFICATION ===")
+    print("=== F.R.I.D.A.Y. INTERACTIVE DESKTOP VERIFICATION ===")
     be = Win32WindowBackend()
     wins = be.enumerate_windows()
     print(f"Visible eligible top-level windows: {len(wins)}")

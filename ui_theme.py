@@ -1,6 +1,6 @@
 """
 Centralized visual theme, typography, and vector drawing primitives for the
-JERRY — Indian Spider-Man Command Centre desktop interface.
+F.R.I.D.A.Y. — Indian Spider-Man Command Centre desktop interface.
 
 Keeping every colour token, font family, and angular frame geometry here ensures
 the entire application (header, sidebars, HUD, overlays, splash screen) shares

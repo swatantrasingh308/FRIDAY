@@ -1,5 +1,5 @@
 """
-Structured Context Extraction for JERRY.
+Structured Context Extraction for F.R.I.D.A.Y..
 
 Extracts actionable entities (file paths, URLs, emails, dates/times, code symbols,
 numbers, app targets, action items, constraints) from user prompts, documents,

@@ -95,7 +95,7 @@ def _read_full_config() -> dict:
 
 # Single source of truth for owner attribution displayed in the title and header.
 APP_OWNER    = "DIMISI TECHNOLOGIES PVT LTD"
-APP_PROTOCOL = "JERRY"
+APP_PROTOCOL = "F.R.I.D.A.Y."
 
 _DEFAULT_W, _DEFAULT_H = 1280, 760
 _MIN_W,     _MIN_H     = 920, 600
@@ -426,7 +426,7 @@ class _SysMetrics:
 _metrics = _SysMetrics()
 
 class HudCanvas(QWidget):
-    def __init__(self, face_path: str, assistant_name: str = "Jerry", parent=None):
+    def __init__(self, face_path: str, assistant_name: str = "F.R.I.D.A.Y.", parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setMinimumSize(300, 300)
@@ -667,7 +667,7 @@ class HudCanvas(QWidget):
         dt = now - self._step_t
         self._step_t = now
         # Integrated, not derived from absolute time: multiplying wall-clock by
-        # a rate that changes with state jumps the rings the instant JERRY
+        # a rate that changes with state jumps the rings the instant F.R.I.D.A.Y.
         # starts talking. Same lesson the head's sway taught.
         self._core_phase += min(0.10, max(0.0, dt))
 
@@ -889,7 +889,7 @@ class HudCanvas(QWidget):
         p.drawEllipse(QRectF(cx - inner, cy - inner, inner * 2, inner * 2))
 
         # 9. The name, sized from the string rather than from the radius alone:
-        #    "Jerry" and a name someone renamed to "MAX" are very
+        #    "F.R.I.D.A.Y." and a name someone renamed to "MAX" are very
         #    different widths, and a fixed fraction of r spills one of them past
         #    the ring it is supposed to sit inside.
         name = self._assistant_name or ""
@@ -1254,7 +1254,7 @@ class LogWidget(QTextEdit):
         self._text    = ""
         self._pos     = 0
         self._tag     = "sys"
-        self._ai_name_lc = "jerry"
+        self._ai_name_lc = "friday"
         self._tmr = QTimer(self)
         self._tmr.timeout.connect(self._step)
         self._sig.connect(self._enqueue)
@@ -1278,7 +1278,7 @@ class LogWidget(QTextEdit):
         _ai_pfx = f"{self._ai_name_lc}:"
         if tl.startswith("you:"):
             self._tag = "you"
-        elif tl.startswith(_ai_pfx) or tl.startswith("jerry:"):
+        elif tl.startswith(_ai_pfx) or tl.startswith("friday:"):
             self._tag = "ai"
         elif tl.startswith(("file:", "ok:", "success:")):
             self._tag = "ok"
@@ -1443,7 +1443,7 @@ class FileDropZone(QWidget):
 
     def _browse(self):
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "Select file(s) for JERRY", str(Path.home()),
+            self, "Select file(s) for F.R.I.D.A.Y.", str(Path.home()),
             "All Files (*.*);;"
             "Images (*.jpg *.jpeg *.png *.gif *.webp *.bmp *.svg);;"
             "Documents (*.pdf *.docx *.txt *.md *.pptx *.epub *.html *.htm);;"
@@ -1738,7 +1738,7 @@ class SetupOverlay(QWidget):
             return w
 
         layout.addWidget(_lbl("◈  INITIALISATION REQUIRED", 13, True))
-        layout.addWidget(_lbl("Configure Jerry before first boot.", 9, color=C.PRI_DIM))
+        layout.addWidget(_lbl("Configure F.R.I.D.A.Y. before first boot.", 9, color=C.PRI_DIM))
         layout.addSpacing(6)
 
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
@@ -1962,7 +1962,7 @@ class CustomizeOverlay(QWidget):
     saved = pyqtSignal(str, str, str, str)   # assistant_name, user_name, ui_color, voice
     _OW, _OH = 410, 648
 
-    def __init__(self, assistant_name="Jerry", user_name="",
+    def __init__(self, assistant_name="F.R.I.D.A.Y.", user_name="",
                  ui_color=DEFAULT_UI_COLOR, voice="", parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -2215,7 +2215,7 @@ class CustomizeOverlay(QWidget):
         self.hide()
 
     def _save(self):
-        name = self._name_input.text().strip() or "Jerry"
+        name = self._name_input.text().strip() or "F.R.I.D.A.Y."
         user = self._user_input.text().strip()
         try:
             from memory.config_manager import set_active_voice_profile
@@ -2441,11 +2441,11 @@ class ConfirmBanner(_HudOverlay):
 
 
 class AudioDeviceOverlay(_HudOverlay):
-    """Choose which microphone JERRY listens to and which speakers it uses.
+    """Choose which microphone F.R.I.D.A.Y. listens to and which speakers it uses.
 
     Both audio streams used to open with no `device=` at all, so they always
     took the OS default — which on Windows moves by itself the moment a headset
-    is plugged in. 'JERRY can't hear me' is usually 'JERRY is listening to the
+    is plugged in. 'F.R.I.D.A.Y. can't hear me' is usually 'F.R.I.D.A.Y. is listening to the
     webcam'."""
 
     picked = pyqtSignal()      # emitted after Apply, when something changed
@@ -2513,10 +2513,10 @@ class AudioDeviceOverlay(_HudOverlay):
             lay.addWidget(box)
             return box
 
-        self._in_box  = _row("MICROPHONE — what JERRY hears you with",
+        self._in_box  = _row("MICROPHONE — what F.R.I.D.A.Y. hears you with",
                              "input", get_input_device())
         lay.addSpacing(4)
-        self._out_box = _row("SPEAKERS — what JERRY talks through",
+        self._out_box = _row("SPEAKERS — what F.R.I.D.A.Y. talks through",
                              "output", get_output_device())
 
         note = QLabel("Applying reconnects the session. Your conversation is kept.")
@@ -2570,7 +2570,7 @@ class AudioDeviceOverlay(_HudOverlay):
 
 
 class MemoryOverlay(_HudOverlay):
-    """Everything JERRY has stored about you, and when it learned it.
+    """Everything F.R.I.D.A.Y. has stored about you, and when it learned it.
 
     Memory used to be a 2200-character store that deleted its oldest entries
     when full and mentioned it only on stdout. The cap is gone; this panel is
@@ -2664,7 +2664,7 @@ class MemoryOverlay(_HudOverlay):
 
         from memory.memory_manager import all_entries_for_ui
 
-        hdr = QLabel("🧠  WHAT JERRY REMEMBERS")
+        hdr = QLabel("🧠  WHAT F.R.I.D.A.Y. REMEMBERS")
         hdr.setFont(QFont("Courier New", 12, QFont.Weight.Bold))
         hdr.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         self._lay.addWidget(hdr)
@@ -2766,7 +2766,7 @@ class MemoryOverlay(_HudOverlay):
 
 
 class ClipboardPanel(QWidget):
-    """Floating panel shown when text is copied — offers quick Jerry actions."""
+    """Floating panel shown when text is copied — offers quick F.R.I.D.A.Y. actions."""
 
     action_requested = pyqtSignal(str)
     _W, _H = 326, 112
@@ -3298,7 +3298,7 @@ class RemoteKeyOverlay(QWidget):
         self._qr_label.setStyleSheet(
             "color: #00ff88; background: #001a0d; border-radius: 10px;"
         )
-        self._timer_lbl.setText("Phone connected — JERRY ready")
+        self._timer_lbl.setText("Phone connected — F.R.I.D.A.Y. ready")
         self._timer_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
 
     def _refresh_key(self):
@@ -3367,7 +3367,7 @@ class MainWindow(QMainWindow):
 
         # Load customization from config
         _cfg = _read_full_config()
-        self._assistant_name: str = (_cfg.get("assistant_name") or "Jerry").strip()
+        self._assistant_name: str = (_cfg.get("assistant_name") or "F.R.I.D.A.Y.").strip()
         self._owner_name: str = (_cfg.get("owner_name") or APP_OWNER).strip() or APP_OWNER
         _display = self._assistant_name.upper()
 
@@ -3383,7 +3383,7 @@ class MainWindow(QMainWindow):
             self._reduced_effects = False
 
         self.setWindowTitle(f"{_display} — {self._owner_name}")
-        _ico_path = CONFIG_DIR / "jerry.ico"
+        _ico_path = CONFIG_DIR / "friday.ico"
         if _ico_path.is_file():
             self.setWindowIcon(QIcon(str(_ico_path)))
         self._force_quit = False
@@ -3465,13 +3465,13 @@ class MainWindow(QMainWindow):
 
         self.on_text_command   = None
         self.on_remote_clicked = None   # callable: () -> (url, key) | None
-        self.on_interrupt      = None   # callable: () -> None — stop JERRY mid-speech
+        self.on_interrupt      = None   # callable: () -> None — stop F.R.I.D.A.Y. mid-speech
         self.on_voice_change   = None   # callable: () -> None — rebuild session with new voice
         self.on_audio_device_change = None  # callable: () -> None — reopen audio streams
         self._confirm_overlay  = None   # live ConfirmBanner, if one is on screen
-        self.get_plugins       = None   # callable: () -> list[dict], set by JerryLive
-        self.get_plugin_settings = None # callable: () -> list[dict] settings schemas, set by JerryLive
-        self.on_wake_toggle    = None   # callable: (enable: bool) -> str, set by JerryLive
+        self.get_plugins       = None   # callable: () -> list[dict], set by FridayLive
+        self.get_plugin_settings = None # callable: () -> list[dict] settings schemas, set by FridayLive
+        self.on_wake_toggle    = None   # callable: (enable: bool) -> str, set by FridayLive
         self.on_wake_manual    = None   # callable: () -> None — manual sleep/wake
         self.on_push_to_talk   = None   # callable: (enable: bool) -> str scope
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
@@ -3488,7 +3488,15 @@ class MainWindow(QMainWindow):
         central.setStyleSheet(f"background: {Theme.OBSIDIAN};")
         self.setCentralWidget(central)
 
-        root = QVBoxLayout(central)
+        _central_layout = QVBoxLayout(central)
+        _central_layout.setContentsMargins(0, 0, 0, 0)
+        _central_layout.setSpacing(0)
+        self._shell_stack = QStackedWidget(central)
+        _central_layout.addWidget(self._shell_stack)
+
+        _native_shell = QWidget()
+        _native_shell.setStyleSheet(f"background: {Theme.OBSIDIAN};")
+        root = QVBoxLayout(_native_shell)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         self._header_banner = self._build_header()
@@ -3570,6 +3578,24 @@ class MainWindow(QMainWindow):
 
         root.addLayout(body, stretch=1)
         root.addWidget(self._build_footer())
+        self._shell_stack.addWidget(_native_shell)
+
+        # Embedded F.R.I.D.A.Y. WebGL2/Three.js dashboard (falls back cleanly to native HUD)
+        self._friday_web = None
+        try:
+            from ui_friday_web import FridayWebView
+            self._friday_web = FridayWebView(
+                self._shell_stack,
+                on_command=self._handle_friday_command,
+                on_action=self._handle_friday_action,
+                on_feedback=self._handle_friday_feedback,
+            )
+            self._shell_stack.addWidget(self._friday_web)
+            self._shell_stack.setCurrentWidget(self._friday_web)
+        except Exception as _fw_err:
+            print(f"[FRIDAY UI] Falling back to native PyQt6 HUD: {_fw_err}")
+            self._friday_web = None
+            self._shell_stack.setCurrentWidget(_native_shell)
 
         # Quick-access drawer (floating overlay, built after central widget layout is done)
         self._quick_drawer = self._build_quick_drawer()
@@ -3590,6 +3616,9 @@ class MainWindow(QMainWindow):
 
         self._log_sig.connect(self._log.append_log)
         self._state_sig.connect(self._apply_state)
+        if self._friday_web is not None:
+            self._log_sig.connect(self._friday_web.push_log)
+            self._state_sig.connect(self._friday_web.push_state)
         self._content_sig.connect(self._show_content)
         self._reconfig_sig.connect(self._show_setup)
         self._camera_sig.connect(self._show_camera_frame)
@@ -3718,9 +3747,9 @@ class MainWindow(QMainWindow):
     # Icon generation — arc-reactor style, rendered with Pillow
     # ------------------------------------------------------------------
     @staticmethod
-    def _build_jerry_icon(out_path: Path) -> bool:
+    def _build_friday_icon(out_path: Path) -> bool:
         """
-        Render a JERRY arc-reactor icon at 4× resolution and downsample
+        Render a F.R.I.D.A.Y. arc-reactor icon at 4× resolution and downsample
         for crisp results at all sizes. Saves a multi-res .ico to out_path.
         Returns True on success.
         """
@@ -3833,7 +3862,7 @@ class MainWindow(QMainWindow):
             sc.TargetPath       = target
             sc.Arguments        = args
             sc.WorkingDirectory = work_dir
-            sc.Description      = "Jerry AI Assistant"
+            sc.Description      = "F.R.I.D.A.Y. AI Assistant"
             sc.IconLocation     = icon_loc
             sc.save()
             return
@@ -3849,7 +3878,7 @@ class MainWindow(QMainWindow):
             f'sc.TargetPath = "{target}"',
             f'sc.Arguments = "{safe_args}"',
             f'sc.WorkingDirectory = "{work_dir}"',
-            'sc.Description = "Jerry AI Assistant"',
+            'sc.Description = "F.R.I.D.A.Y. AI Assistant"',
             f'sc.IconLocation = "{icon_loc}"',
             'sc.Save',
         ])
@@ -3961,9 +3990,9 @@ class MainWindow(QMainWindow):
         desktop = self._get_desktop_dir()
 
         # Arc-reactor icon (.ico — also exported as .png for Linux/macOS)
-        ico_path = Path(__file__).resolve().parent / "config" / "jerry.ico"
+        ico_path = Path(__file__).resolve().parent / "config" / "friday.ico"
         if not ico_path.exists():
-            self._build_jerry_icon(ico_path)
+            self._build_friday_icon(ico_path)
 
         try:
             _os = platform.system()
@@ -3972,14 +4001,14 @@ class MainWindow(QMainWindow):
             if _os == "Windows":
                 pythonw  = python.parent / "pythonw.exe"
                 target   = str(pythonw if pythonw.exists() else python)
-                lnk      = str(desktop / "Jerry.lnk")
+                lnk      = str(desktop / "FRIDAY.lnk")
                 icon_loc = str(ico_path) if ico_path.exists() else f"{target},0"
                 self._create_lnk_windows(lnk, target, f'"{script}" --fullscreen',
                                          str(script.parent), icon_loc)
 
             # ── macOS — proper .app bundle (no Terminal window) ───────────────
             elif _os == "Darwin":
-                app     = desktop / "Jerryapp"
+                app     = desktop / "Fridayapp"
                 mac_dir = app / "Contents" / "MacOS"
                 res_dir = app / "Contents" / "Resources"
                 mac_dir.mkdir(parents=True, exist_ok=True)
@@ -3987,7 +4016,7 @@ class MainWindow(QMainWindow):
 
                 # Launcher executable (bash — runs as background process,
                 # macOS does NOT open Terminal for executables inside .app bundles)
-                launcher = mac_dir / "JERRY"
+                launcher = mac_dir / "F.R.I.D.A.Y."
                 launcher.write_text(
                     "#!/usr/bin/env bash\n"
                     f'cd "{script.parent}"\n'
@@ -4002,10 +4031,10 @@ class MainWindow(QMainWindow):
                     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
                     '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
                     '<plist version="1.0"><dict>\n'
-                    '  <key>CFBundleExecutable</key><string>JERRY</string>\n'
+                    '  <key>CFBundleExecutable</key><string>F.R.I.D.A.Y.</string>\n'
                     '  <key>CFBundleIdentifier</key>'
-                    '<string>com.jerry.assistant</string>\n'
-                    '  <key>CFBundleName</key><string>Jerry</string>\n'
+                    '<string>com.friday.assistant</string>\n'
+                    '  <key>CFBundleName</key><string>F.R.I.D.A.Y.</string>\n'
                     '  <key>CFBundlePackageType</key><string>APPL</string>\n'
                     '  <key>CFBundleVersion</key><string>1.0</string>\n'
                     '</dict></plist>\n'
@@ -4043,10 +4072,10 @@ class MainWindow(QMainWindow):
                         png_path = ico_path  # fallback to .ico
 
                 icon_line = f"Icon={png_path}\n" if png_path.exists() else ""
-                desk = desktop / "Jerrydesktop"
+                desk = desktop / "Fridaydesktop"
                 desk.write_text(
                     "[Desktop Entry]\n"
-                    "Name=Jerry\n"
+                    "Name=F.R.I.D.A.Y.\n"
                     f"Exec={python} {script}\n"
                     f"Path={script.parent}\n"
                     "Type=Application\n"
@@ -4905,7 +4934,7 @@ class MainWindow(QMainWindow):
     # while translating the tag would mean a table per language, which is worse.
     # A shape carries it in every language, and shape plus colour still reads
     # for someone who cannot separate red from amber. What the marks mean
-    # arrives the way everything else does: JERRY says it out loud.
+    # arrives the way everything else does: F.R.I.D.A.Y. says it out loud.
     _REVIEW_MARKS = {"serious": ("RED", "▲"), "caution": ("ACC2", "●"), "note": ("PRI_DIM", "·")}
 
     @staticmethod
@@ -4980,7 +5009,7 @@ class MainWindow(QMainWindow):
     # An interactive twin of the content panel. The plugin only ever hands over
     # questions; everything about asking, marking and reporting happens here,
     # and the finished result is pushed back into the conversation the same way
-    # a dropped file is — as a message JERRY reads and responds to. That keeps
+    # a dropped file is — as a message F.R.I.D.A.Y. reads and responds to. That keeps
     # the tool call short (it returns the moment the board is up) and leaves the
     # talking to the assistant, in the user's own language.
 
@@ -5187,7 +5216,7 @@ class MainWindow(QMainWindow):
         elif verdict is False:
             mark, colour = "✕  " + str(q.get("answer", "")), C.RED
         else:
-            # Open answers and near-miss gap-fills are JERRY's to judge. Saying
+            # Open answers and near-miss gap-fills are F.R.I.D.A.Y.'s to judge. Saying
             # so is honest; marking it wrong here would be a guess.
             mark, colour = "…  noted — I'll go over this one with you", C.ACC2
         note = q.get("note") or ""
@@ -5222,7 +5251,7 @@ class MainWindow(QMainWindow):
 
         self._log.append_log(f"QUIZ: {topic or 'quiz'} — {right}/{total} correct")
 
-        # Hand it back to JERRY as a message, not as a tool return: the tool
+        # Hand it back to F.R.I.D.A.Y. as a message, not as a tool return: the tool
         # call ended minutes ago. This is the same channel a dropped file uses.
         lines = [f"[QUIZ_DONE] topic={topic or 'general'} | "
                  f"auto-marked {right}/{total} correct"
@@ -5327,7 +5356,7 @@ class MainWindow(QMainWindow):
                 key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
                     r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ)
                 try:
-                    winreg.QueryValueEx(key, "JERRY_AI")
+                    winreg.QueryValueEx(key, "FRIDAY_AI")
                     return True
                 except FileNotFoundError:
                     return False
@@ -5335,9 +5364,9 @@ class MainWindow(QMainWindow):
                     winreg.CloseKey(key)
             elif _OS == "Darwin":
                 return (Path.home() / "Library" / "LaunchAgents"
-                        / "com.jerry.assistant.plist").exists()
+                        / "com.friday.assistant.plist").exists()
             else:
-                return (Path.home() / ".config" / "autostart" / "jerry.desktop").exists()
+                return (Path.home() / ".config" / "autostart" / "friday.desktop").exists()
         except Exception:
             return False
 
@@ -5350,17 +5379,17 @@ class MainWindow(QMainWindow):
                 reg = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
                     r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_ALL_ACCESS)
                 if currently_on:
-                    winreg.DeleteValue(reg, "JERRY_AI")
+                    winreg.DeleteValue(reg, "FRIDAY_AI")
                 else:
                     pythonw = Path(sys.executable).parent / "pythonw.exe"
                     exe = str(pythonw if pythonw.exists() else sys.executable)
-                    winreg.SetValueEx(reg, "JERRY_AI", 0, winreg.REG_SZ,
+                    winreg.SetValueEx(reg, "FRIDAY_AI", 0, winreg.REG_SZ,
                                       f'"{exe}" "{script}"')
                 winreg.CloseKey(reg)
             elif _OS == "Darwin":
                 plist_dir = Path.home() / "Library" / "LaunchAgents"
                 plist_dir.mkdir(parents=True, exist_ok=True)
-                plist = plist_dir / "com.jerry.assistant.plist"
+                plist = plist_dir / "com.friday.assistant.plist"
                 if currently_on:
                     plist.unlink(missing_ok=True)
                 else:
@@ -5369,7 +5398,7 @@ class MainWindow(QMainWindow):
                         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
                         '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
                         '<plist version="1.0"><dict>\n'
-                        '  <key>Label</key><string>com.jerry.assistant</string>\n'
+                        '  <key>Label</key><string>com.friday.assistant</string>\n'
                         '  <key>ProgramArguments</key><array>\n'
                         f'    <string>{sys.executable}</string>\n'
                         f'    <string>{script}</string>\n'
@@ -5380,7 +5409,7 @@ class MainWindow(QMainWindow):
             else:
                 desk_dir = Path.home() / ".config" / "autostart"
                 desk_dir.mkdir(parents=True, exist_ok=True)
-                desk = desk_dir / "jerry.desktop"
+                desk = desk_dir / "friday.desktop"
                 if currently_on:
                     desk.unlink(missing_ok=True)
                 else:
@@ -5442,7 +5471,7 @@ class MainWindow(QMainWindow):
                         "awake": bool(s.get("awake"))}
             except Exception:
                 pass
-        # Before JerryLive has wired its callback (drawer built at startup).
+        # Before FridayLive has wired its callback (drawer built at startup).
         ready, enabled = False, False
         try:
             from core.wake_word import is_ready
@@ -5523,7 +5552,7 @@ class MainWindow(QMainWindow):
                               else "◉  HUD: REACTOR CORE")
         self._hud_btn.setStyleSheet(style)
         self._hud_btn.setToolTip(
-            "An animated head that speaks your words and shows what JERRY is "
+            "An animated head that speaks your words and shows what F.R.I.D.A.Y. is "
             "doing. Tap to switch to the reactor core."
             if face else
             "A reactor core that turns with the state and moves with your voice. "
@@ -5704,7 +5733,7 @@ class MainWindow(QMainWindow):
                 self._wake_dl_sig.emit(ok, msg)
             threading.Thread(target=_work, daemon=True).start()
             return
-        # Already downloaded → just flip enabled/disabled through JerryLive.
+        # Already downloaded → just flip enabled/disabled through FridayLive.
         if self.on_wake_toggle:
             try:
                 self.on_wake_toggle(not st["enabled"])
@@ -5756,7 +5785,7 @@ class MainWindow(QMainWindow):
             self._customize_overlay.hide()
         cw = self.centralWidget()
         ov = CustomizeOverlay(
-            cfg.get("assistant_name", "Jerry") or "Jerry",
+            cfg.get("assistant_name", "F.R.I.D.A.Y.") or "F.R.I.D.A.Y.",
             cfg.get("user_name", ""),
             cfg.get("ui_color", "") or DEFAULT_UI_COLOR,
             cfg.get("voice_name", ""),
@@ -5787,7 +5816,7 @@ class MainWindow(QMainWindow):
     def _apply_name_update(self, name: str, user_name: str, ui_color: str = "",
                            voice: str = ""):
         """Update all name/theme-dependent UI elements and persist to config."""
-        self._assistant_name = name.strip() or "Jerry"
+        self._assistant_name = name.strip() or "F.R.I.D.A.Y."
         display = self._assistant_name.upper()
         self.setWindowTitle(f"{display} — {self._owner_name}")
         self._title_lbl.setText(display)
@@ -5939,7 +5968,7 @@ class MainWindow(QMainWindow):
     def _init_system_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        ico_path = CONFIG_DIR / "jerry.ico"
+        ico_path = CONFIG_DIR / "friday.ico"
         icon = QIcon(str(ico_path)) if ico_path.is_file() else self.windowIcon()
         tray = QSystemTrayIcon(icon, self)
         menu = QMenu()
@@ -6066,7 +6095,7 @@ class MainWindow(QMainWindow):
         self._log.append_log("SYS: Stopped all external listening and cleared temporary context.")
 
     def activate_fullscreen(self):
-        # Snapshot the user's real foreground work window BEFORE showing JERRY!
+        # Snapshot the user's real foreground work window BEFORE showing F.R.I.D.A.Y.!
         if self._smart_switcher is not None:
             try:
                 self._smart_switcher.tracker.snapshot_pre_wake()
@@ -6091,7 +6120,7 @@ class MainWindow(QMainWindow):
         self.showFullScreen()
         self.raise_()
         self.activateWindow()
-        # Attach foreground thread input queue so Windows 11 brings JERRY in front of other apps cleanly
+        # Attach foreground thread input queue so Windows 11 brings F.R.I.D.A.Y. in front of other apps cleanly
         if os.name == "nt":
             try:
                 import ctypes
@@ -6177,7 +6206,7 @@ class MainWindow(QMainWindow):
         was_hidden = not self.isVisible()
         self._woke_from_background = was_hidden
         print(f"[CustomWake] Triggered phrase={ev.phrase!r} cmd={ev.command!r} was_hidden={was_hidden}")
-        # Snapshot foreground work window BEFORE showing JERRY
+        # Snapshot foreground work window BEFORE showing F.R.I.D.A.Y.
         if self._smart_switcher is not None:
             try:
                 self._smart_switcher.tracker.snapshot_pre_wake()
@@ -6265,9 +6294,56 @@ class MainWindow(QMainWindow):
         if self._wake_engine is not None:
             self._wake_engine.disable_immediately()
             self._wake_engine.clear_audio_buffer()
+        if getattr(self, "_friday_web", None) is not None:
+            try:
+                self._friday_web.shutdown()
+            except Exception:
+                pass
         if self._tray is not None:
             self._tray.hide()
         super().closeEvent(event)
+
+    def _handle_friday_command(self, text: str, files: list[str] | None = None) -> None:
+        if not text:
+            return
+        if self._friday_web is not None:
+            self._friday_web.push_log(f"YOU: {text}")
+        if self.on_text_command:
+            threading.Thread(target=self.on_text_command, args=(text,), daemon=True).start()
+        elif self._friday_web is not None:
+            self._friday_web.push_log("SYS: Assistant backend is still initializing.")
+
+    def _handle_friday_action(self, key: str) -> None:
+        k = (key or "").strip().lower()
+        handlers = {
+            "remote": self._open_remote,
+            "fullscreen": self._toggle_fullscreen,
+            "settings": self._open_customize,
+            "brief": self._toggle_brief,
+            "wake": self._open_launch_wake_panel,
+            "voice": self._toggle_mute,
+            "screen": self._toggle_continuous_screen,
+            "memory": self._open_memory_panel,
+            "intelligence": self._open_intelligence_panel,
+            "windows": self._open_windows_skills_panel,
+            "plugins": self._open_plugin_manager,
+            "stop": lambda: self.on_interrupt() if self.on_interrupt else None,
+        }
+        fn = handlers.get(k)
+        if fn is None:
+            return
+        try:
+            fn()
+        except Exception as e:
+            if self._friday_web is not None:
+                self._friday_web.push_log(f"SYS: Action '{k}' failed: {e}")
+
+    def _handle_friday_feedback(self, fb_type: str, entry: dict | None = None) -> None:
+        if fb_type in ("up", "down", "good", "bad", "like", "dislike", "star", "save", "correct", "remember", "forget", "regenerate"):
+            try:
+                self._on_feedback_action(fb_type)
+            except Exception:
+                pass
 
     def _on_feedback_action(self, key: str):
         try:
@@ -6287,7 +6363,7 @@ class MainWindow(QMainWindow):
             else:
                 self._log.append_log(f"SYS: Feedback skipped ({res.get('reason', 'none')}).")
         elif key == "correct":
-            txt, ok = QInputDialog.getText(self, "Correct Response", "What should JERRY remember or do differently?")
+            txt, ok = QInputDialog.getText(self, "Correct Response", "What should F.R.I.D.A.Y. remember or do differently?")
             if ok and txt.strip():
                 r = intel.corrections.record_correction(
                     original_request=intel.memory.short_term.last_user_message,
@@ -6585,7 +6661,7 @@ class MainWindow(QMainWindow):
             self._overlay.hide()
             self._overlay = None
         self._apply_state("LISTENING")
-        self._assistant_name = _read_full_config().get("assistant_name", "Jerry") or "Jerry"
+        self._assistant_name = _read_full_config().get("assistant_name", "F.R.I.D.A.Y.") or "F.R.I.D.A.Y."
         self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online (API key saved permanently).")
 
 
@@ -6598,14 +6674,14 @@ class _RootShim:
         pass
 
 
-class JerryUI:
+class FridayUI:
     def __init__(self, face_path: str, size=None,
                  fullscreen: bool = False, background: bool = False,
                  open_settings: bool = False):
         self._app = QApplication.instance() or QApplication(sys.argv)
         self._app.setStyle("Fusion")
         self._app.setQuitOnLastWindowClosed(False)
-        _ico = CONFIG_DIR / "jerry.ico"
+        _ico = CONFIG_DIR / "friday.ico"
         if _ico.is_file():
             self._app.setWindowIcon(QIcon(str(_ico)))
         self._win = MainWindow(face_path)
@@ -6745,6 +6821,9 @@ class JerryUI:
         GIL, so no signal/lock is needed for this cosmetic value."""
         try:
             self._win.hud.set_audio_level(level)
+            fw = getattr(self._win, "_friday_web", None)
+            if fw is not None:
+                fw.push_audio_level(level)
         except Exception:
             pass
 
@@ -6773,10 +6852,13 @@ class JerryUI:
 
     def push_visemes(self, frames, hop: float, at: float) -> None:
         """Thread-safe: post a schedule of (level, openness, width) mouth frames
-        for JERRY's own speech. `at` is the wall-clock time the batch begins to
+        for F.R.I.D.A.Y.'s own speech. `at` is the wall-clock time the batch begins to
         sound, not the time of the call. See HudCanvas.push_visemes()."""
         try:
             self._win.hud.push_visemes(frames, hop, at)
+            fw = getattr(self._win, "_friday_web", None)
+            if fw is not None:
+                fw.push_viseme_batch(frames, hop, at)
         except Exception:
             pass
 
@@ -6802,7 +6884,7 @@ class JerryUI:
 
         `grade(question, given)` decides each answer — the plugin supplies it so
         the marking rules live with the questions rather than being duplicated
-        here. Returning None from it means "JERRY should judge this one", which
+        here. Returning None from it means "F.R.I.D.A.Y. should judge this one", which
         is how open answers and near-miss gap-fills are handled.
 
         Returns immediately: the user answers at their own pace and the finished
@@ -6842,7 +6924,7 @@ class JerryUI:
         self._win.stop_camera_stream()
 
     def activate_window(self) -> None:
-        """Thread-safe: bring JERRY's window up to fullscreen/foreground."""
+        """Thread-safe: bring F.R.I.D.A.Y.'s window up to fullscreen/foreground."""
         try:
             self._win._activate_sig.emit()
         except Exception:

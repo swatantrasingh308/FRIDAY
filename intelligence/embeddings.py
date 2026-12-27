@@ -22,7 +22,7 @@ from typing import Sequence
 import numpy as np
 
 EMBED_DIM = 256
-_MODEL_NAME = "jerry-local-hybrid-v1"
+_MODEL_NAME = "friday-local-hybrid-v1"
 
 # Bilingual concept anchors so semantically related English / Hindi / Hinglish
 # queries land close together even with zero literal word overlap.

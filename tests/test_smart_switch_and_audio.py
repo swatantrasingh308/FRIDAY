@@ -159,7 +159,7 @@ class PartASmartSwitcherTests(unittest.TestCase):
         self.assertEqual(len(self.be.launches), 0)
 
     def test_03_already_focused_noop(self):
-        w = self.be.add(30, "vscode", "code.exe", "main.py - Jerry - Visual Studio Code")
+        w = self.be.add(30, "vscode", "code.exe", "main.py - F.R.I.D.A.Y. - Visual Studio Code")
         self.tr.record_focus(w)
         self.be.fg_hwnd = 30
 
@@ -249,7 +249,7 @@ class PartASmartSwitcherTests(unittest.TestCase):
         snap = self.tr.snapshot_pre_wake()
         self.assertEqual(snap.hwnd, 80)
 
-        # JERRY becomes foreground
+        # F.R.I.D.A.Y. becomes foreground
         self.be.fg_hwnd = 0
         res = self.sw.execute("Pichhli window kholo")
         self.assertTrue(res.ok)

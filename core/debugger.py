@@ -1,5 +1,5 @@
 """
-Interactive Debugging & Self-Diagnostics Core for JERRY.
+Interactive Debugging & Self-Diagnostics Core for F.R.I.D.A.Y..
 
 Provides:
 - Multi-language stack trace parser (`parse_traceback`) with source-line excerpts
@@ -7,7 +7,7 @@ Provides:
   mutable defaults, and unused/shadowed issues before execution
 - Safe step-tracer & profiler (`trace_python_snippet`) using `sys.settrace` inside
   a bounded, side-effect-safe namespace
-- Live JERRY self-diagnostics (`collect_jerry_diagnostics`)
+- Live F.R.I.D.A.Y. self-diagnostics (`collect_friday_diagnostics`)
 """
 
 from __future__ import annotations
@@ -119,7 +119,7 @@ def trace_python_snippet(code: str, max_events: int = 80) -> dict[str, Any]:
     events: list[dict[str, Any]] = []
 
     def _tracer(frame, event, arg):
-        if frame.f_code.co_filename != "<jerry_trace>":
+        if frame.f_code.co_filename != "<friday_trace>":
             return _tracer
         if len(events) >= max_events:
             return None
@@ -134,7 +134,7 @@ def trace_python_snippet(code: str, max_events: int = 80) -> dict[str, Any]:
     buf = io.StringIO()
     t0 = time.perf_counter()
     err = ""
-    compiled = compile(code, "<jerry_trace>", "exec")
+    compiled = compile(code, "<friday_trace>", "exec")
     old_tracer = sys.gettrace()
     try:
         with redirect_stdout(buf):
@@ -223,8 +223,8 @@ def suggest_refactorings(code: str, filename: str = "<snippet>") -> dict[str, An
     return {"ok": True, "filename": filename, "count": len(suggestions), "suggestions": suggestions}
 
 
-def collect_jerry_diagnostics() -> dict[str, Any]:
-    """Snapshot JERRY's internal health: tools, circuit breakers, scheduler, perf tuner, memory."""
+def collect_friday_diagnostics() -> dict[str, Any]:
+    """Snapshot F.R.I.D.A.Y.'s internal health: tools, circuit breakers, scheduler, perf tuner, memory."""
     out: dict[str, Any] = {"pid": os.getpid()}
     try:
         from core.tool_runtime import get_tool_runtime

@@ -1,11 +1,11 @@
 """
-Persistent Timestamped Conversation Archive & Auto-Notes Engine for JERRY.
+Persistent Timestamped Conversation Archive & Auto-Notes Engine for F.R.I.D.A.Y..
 
 Guarantees:
 1. Every conversation is written to its own date-and-time-stamped JSON file
-   under `%LOCALAPPDATA%\\DIMISI\\Jerry\\conversations\\conversation_YYYY-MM-DD_HH-MM-SS_<id>.json`.
+   under `%LOCALAPPDATA%\\DIMISI\\F.R.I.D.A.Y.\\conversations\\conversation_YYYY-MM-DD_HH-MM-SS_<id>.json`.
 2. Every conversation is automatically saved as structured notes (both in
-   `%LOCALAPPDATA%\\DIMISI\\Jerry\\notes\\conversation_note_*.md` and indexed into
+   `%LOCALAPPDATA%\\DIMISI\\F.R.I.D.A.Y.\\notes\\conversation_note_*.md` and indexed into
    `memory/long_term.json["notes"]`).
 3. Previous conversations can be reminded proactively on startup AND searched/
    recalled on demand with exact timestamps and transcript snippets, without
@@ -92,7 +92,7 @@ def _render_markdown_note(record: dict) -> str:
         f"- **Conversation ID**: `{record.get('conversation_id', '')}`",
         f"- **Started**: {record.get('started_at', '')}",
         f"- **Last Updated**: {record.get('updated_at', '')}",
-        f"- **Assistant**: {record.get('assistant_name', 'Jerry')}",
+        f"- **Assistant**: {record.get('assistant_name', 'F.R.I.D.A.Y.')}",
         f"- **Language**: {record.get('language') or 'English'}",
         f"- **Turns**: {record.get('turn_count', 0)}",
     ]
@@ -122,7 +122,7 @@ class ConversationSessionRecorder:
     def __init__(
         self,
         *,
-        assistant_name: str = "Jerry",
+        assistant_name: str = "F.R.I.D.A.Y.",
         language: str = "English",
         archive_dir: Path | None = None,
         notes_output_dir: Path | None = None,
@@ -157,7 +157,7 @@ class ConversationSessionRecorder:
             "updated_at": started.isoformat(timespec="seconds"),
             "date": date_str,
             "time": started.strftime("%H:%M:%S"),
-            "assistant_name": str(assistant_name or "Jerry").strip() or "Jerry",
+            "assistant_name": str(assistant_name or "F.R.I.D.A.Y.").strip() or "F.R.I.D.A.Y.",
             "language": str(language or "English").strip() or "English",
             "turn_count": 0,
             "turns": [],

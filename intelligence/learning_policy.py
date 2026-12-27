@@ -3,7 +3,7 @@ Contextual Bandit Learning Policy (LinUCB) with versioning, cold-start defaults,
 conservative low-risk exploration, preference decay, rollback, and regression
 detection.
 
-Separate from foundation-model weights: JERRY updates lightweight per-strategy
+Separate from foundation-model weights: F.R.I.D.A.Y. updates lightweight per-strategy
 ridge-regression parameters (A, b) persisted in SQLite so real positive/negative
 feedback measurably shifts strategy selection across restarts.
 """

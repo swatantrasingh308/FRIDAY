@@ -35,7 +35,7 @@ async function start(streamId, sinkId) {
 
   // Off-main-thread transcription tap via AudioWorkletNode
   await audioCtx.audioWorklet.addModule("worklet_processor.js");
-  workletNode = new AudioWorkletNode(audioCtx, "jerry-pcm-worklet");
+  workletNode = new AudioWorkletNode(audioCtx, "friday-pcm-worklet");
   workletNode.port.onmessage = (ev) => {
     chrome.runtime.sendMessage({
       type: "offscreen_pcm",

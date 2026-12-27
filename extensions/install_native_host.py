@@ -1,7 +1,7 @@
 """
-Registers the JERRY Chrome/Edge Companion Native Messaging host for the current user.
+Registers the F.R.I.D.A.Y. Chrome/Edge Companion Native Messaging host for the current user.
 
-Automatically prefers the standalone packaged `JerryNativeHost.exe` when present
+Automatically prefers the standalone packaged `FridayNativeHost.exe` when present
 (works on Windows PCs without Python installed!), falling back to `python` +
 `core/native_host.py` in source mode.
 
@@ -16,7 +16,7 @@ import os
 import sys
 from pathlib import Path
 
-HOST_NAME = "com.dimisi.jerry.companion"
+HOST_NAME = "com.dimisi.friday.companion"
 
 
 def install_native_host(extension_id: str) -> dict:
@@ -25,14 +25,14 @@ def install_native_host(extension_id: str) -> dict:
         return {"ok": False, "reason": "Provide the unpacked/store Chrome extension ID."}
 
     root = Path(__file__).resolve().parent.parent
-    install_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "DIMISI" / "JERRY" / "native_host"
+    install_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "DIMISI" / "F.R.I.D.A.Y." / "native_host"
     install_dir.mkdir(parents=True, exist_ok=True)
 
-    # Prefer standalone executable if built alongside Jerry.exe
+    # Prefer standalone executable if built alongside FRIDAY.exe
     exe_candidates = [
-        Path(sys.executable).resolve().parent / "JerryNativeHost.exe",
-        root / "dist" / "Jerry" / "JerryNativeHost.exe",
-        root / "dist_v2" / "Jerry" / "JerryNativeHost.exe",
+        Path(sys.executable).resolve().parent / "FridayNativeHost.exe",
+        root / "dist" / "F.R.I.D.A.Y." / "FridayNativeHost.exe",
+        root / "dist_v2" / "F.R.I.D.A.Y." / "FridayNativeHost.exe",
     ]
     standalone_exe = next((p for p in exe_candidates if p.is_file()), None)
 
@@ -40,14 +40,14 @@ def install_native_host(extension_id: str) -> dict:
         host_path = str(standalone_exe)
     else:
         host_script = root / "core" / "native_host.py"
-        bat_path = install_dir / "jerry_native_host.bat"
+        bat_path = install_dir / "friday_native_host.bat"
         py_exe = sys.executable
         bat_path.write_text(f'@echo off\r\n"{py_exe}" "{host_script}"\r\n', encoding="utf-8")
         host_path = str(bat_path)
 
     manifest = {
         "name": HOST_NAME,
-        "description": "JERRY Companion Native Messaging Host (DIMISI TECHNOLOGIES PVT LTD)",
+        "description": "F.R.I.D.A.Y. Companion Native Messaging Host (DIMISI TECHNOLOGIES PVT LTD)",
         "path": host_path,
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{ext_id}/"],

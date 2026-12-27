@@ -1,5 +1,5 @@
 // Modern AudioWorkletProcessor converting Float32 frames -> 16 kHz Int16 PCM off main thread.
-class JerryPcmWorklet extends AudioWorkletProcessor {
+class FridayPcmWorklet extends AudioWorkletProcessor {
   constructor() {
     super();
     this._acc = [];
@@ -37,4 +37,4 @@ class JerryPcmWorklet extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor("jerry-pcm-worklet", JerryPcmWorklet);
+registerProcessor("friday-pcm-worklet", FridayPcmWorklet);

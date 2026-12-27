@@ -1,10 +1,10 @@
 """
-Centralized Security, Atomic I/O, DPAPI Secret Encryption, and Privacy Helpers for JERRY.
+Centralized Security, Atomic I/O, DPAPI Secret Encryption, and Privacy Helpers for F.R.I.D.A.Y..
 
 Provides:
 - Atomic crash-safe file writes (temp file + flush + fsync + os.replace)
 - Windows DPAPI (CryptProtectData / CryptUnprotectData) user-scoped secret storage
-- Persistent user-profile directory (%LOCALAPPDATA%\\DIMISI\\Jerry) that survives builds/moves
+- Persistent user-profile directory (%LOCALAPPDATA%\\DIMISI\\F.R.I.D.A.Y.) that survives builds/moves
 - Expanded secret & PII redaction (Gemini AIza/AQ keys, JWTs, Bearer tokens, passwords, cards, emails, phones)
 - Path-traversal & sensitive-window guards
 """
@@ -55,19 +55,19 @@ _SENSITIVE_WINDOW_RE = re.compile(
 )
 
 _IO_LOCK = threading.RLock()
-_DPAPI_ENTROPY = b"DIMISI.JERRY.SECRET.V2"
+_DPAPI_ENTROPY = b"DIMISI.F.R.I.D.A.Y..SECRET.V2"
 
 
 def user_data_dir() -> Path:
     """Persistent per-user directory that survives app rebuilds & directory moves."""
     if os.name == "nt":
         root = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
-        path = root / "DIMISI" / "Jerry"
+        path = root / "DIMISI" / "F.R.I.D.A.Y."
     elif os.uname().sysname == "Darwin":  # pragma: no cover
-        path = Path.home() / "Library" / "Application Support" / "DIMISI" / "Jerry"
+        path = Path.home() / "Library" / "Application Support" / "DIMISI" / "F.R.I.D.A.Y."
     else:  # pragma: no cover
         root = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
-        path = root / "dimisi" / "jerry"
+        path = root / "dimisi" / "friday"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -127,7 +127,7 @@ def _dpapi_protect_win(plaintext: bytes) -> bytes | None:
 
         # CRYPTPROTECT_UI_FORBIDDEN = 0x1
         if not crypt32.CryptProtectData(
-            ctypes.byref(in_blob), "JERRY_SECRET", ctypes.byref(ent_blob),
+            ctypes.byref(in_blob), "FRIDAY_SECRET", ctypes.byref(ent_blob),
             None, None, 0x1, ctypes.byref(out_blob)
         ):
             return None

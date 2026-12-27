@@ -46,7 +46,7 @@ def _log(message: str, player=None) -> None:
     print(f"[Weather] {message}")
     if player:
         try:
-            player.write_log(f"JERRY: {message}")
+            player.write_log(f"F.R.I.D.A.Y.: {message}")
         except Exception:
             pass
 

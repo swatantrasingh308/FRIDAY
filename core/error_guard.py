@@ -1,5 +1,5 @@
 """
-Proactive Error Handling, Circuit Breakers, Pre-Flight Repair & Retries for JERRY.
+Proactive Error Handling, Circuit Breakers, Pre-Flight Repair & Retries for F.R.I.D.A.Y..
 
 Prevents cascading failures by:
 - Running pre-flight path / dependency / argument repairs BEFORE crashing
@@ -119,7 +119,7 @@ def repair_file_path_hint(raw_path: str) -> tuple[Path | None, str]:
             cand = base / name
             if cand.exists():
                 return cand.resolve(), f"Found at {cand.resolve()}"
-    return None, f"File not found: '{raw_path}'. Check the filename or drag-and-drop it into JERRY."
+    return None, f"File not found: '{raw_path}'. Check the filename or drag-and-drop it into F.R.I.D.A.Y.."
 
 
 def check_dependency(package_name: str, import_name: str | None = None) -> tuple[bool, str]:

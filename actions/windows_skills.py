@@ -1,4 +1,4 @@
-"""Auto-discovered Gemini Live tool wrapping JERRY's Windows 11 Skills system."""
+"""Auto-discovered Gemini Live tool wrapping F.R.I.D.A.Y.'s Windows 11 Skills system."""
 
 from __future__ import annotations
 

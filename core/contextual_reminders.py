@@ -1,5 +1,5 @@
 """
-Contextual & Recurring Reminder Engine for JERRY.
+Contextual & Recurring Reminder Engine for F.R.I.D.A.Y..
 
 Supports:
 - Natural-language relative/absolute time parsing ("in 15 minutes", "tomorrow 9am",

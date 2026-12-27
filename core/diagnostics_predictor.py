@@ -1,5 +1,5 @@
 """
-Predictive Troubleshooting Diagnostics (#53) for JERRY.
+Predictive Troubleshooting Diagnostics (#53) for F.R.I.D.A.Y..
 
 Scans runtime logs, disk/memory/CPU headroom, WebSocket drop frequency (1008/1011),
 and DB WAL size to catch impending failures early and suggest concrete fixes.

@@ -1,11 +1,11 @@
 """
-Indian Spider-Man-themed "Windows Skills" settings overlay for JERRY.
+Indian Spider-Man-themed "Windows Skills" settings overlay for F.R.I.D.A.Y..
 Shows:
   - Windows 11 build/edition & live catalog/workflow counts
   - Application Catalog (Discover, Launch verified, Task verified, Needs teaching, Blocked)
   - Project toolchain inspection & "Why is this tool failing?" diagnostics
   - Windows 11 Settings quick open & Microphone Privacy check
-  - Teach JERRY controls (Start, Save, Test on copy, Forget, Stop/Cancel)
+  - Teach F.R.I.D.A.Y. controls (Start, Save, Test on copy, Forget, Stop/Cancel)
   - Recent sanitized events
 """
 
@@ -180,7 +180,7 @@ class WindowsSkillsOverlay(QWidget):
         lay.setContentsMargins(10, 10, 10, 10)
         lay.setSpacing(6)
         row = QHBoxLayout()
-        b_teach = self._make_btn("TEACH JERRY")
+        b_teach = self._make_btn("TEACH F.R.I.D.A.Y.")
         b_teach.clicked.connect(self._teach_prompt)
         b_forget = self._make_btn("FORGET SELECTED", danger=True)
         b_forget.clicked.connect(self._forget_workflow)
@@ -284,7 +284,7 @@ class WindowsSkillsOverlay(QWidget):
             self._refresh_apps()
 
     def _teach_prompt(self) -> None:
-        win_title, ok = QInputDialog.getText(self, "Teach JERRY", "Target window title (e.g. Notepad):")
+        win_title, ok = QInputDialog.getText(self, "Teach F.R.I.D.A.Y.", "Target window title (e.g. Notepad):")
         if ok and win_title.strip():
             from windows_skills.teach_workflow import TeachingSession
             self._ws.active_teaching = TeachingSession(win_title.strip(), win_title.strip(), privacy=self._ws.intel.privacy)

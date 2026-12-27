@@ -1,5 +1,5 @@
 """
-All 15 minimum acceptance tests for JERRY Windows 11 Desktop Skills,
+All 15 minimum acceptance tests for F.R.I.D.A.Y. Windows 11 Desktop Skills,
 Developer Environments & Learning from Demonstrations.
 
 All tests run strictly inside disposable temp fixtures or simulated stores —
@@ -125,7 +125,7 @@ class WindowsSkillsAcceptanceTests(unittest.TestCase):
             self.assertEqual(dst.read_text(encoding="utf-8"), "DIMISI confidential draft")
             self.assertEqual(ws.workflows.get_workflow(wf.workflow_id).state, SkillState.TASK_VERIFIED)
 
-    # TEST 04 — Focus changes mid-task -> JERRY stops typing immediately
+    # TEST 04 — Focus changes mid-task -> F.R.I.D.A.Y. stops typing immediately
     def test_04_focus_loss_stops_typing(self):
         typed: list[str] = []
         fg = {"process": "chrome.exe", "title": "Banking"}

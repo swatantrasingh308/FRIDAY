@@ -72,7 +72,7 @@ class BugFixAndImprovementTests(unittest.TestCase):
         self.assertIsNone(res)
 
     def test_mv3_extension_uses_worklet_and_alarms(self):
-        ext = ROOT / "extensions" / "jerry_chrome_companion"
+        ext = ROOT / "extensions" / "friday_chrome_companion"
         manifest = json.loads((ext / "manifest.json").read_text(encoding="utf-8"))
         self.assertIn("alarms", manifest["permissions"])
         self.assertIn("storage", manifest["permissions"])

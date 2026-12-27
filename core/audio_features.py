@@ -1,5 +1,5 @@
 """
-Real-time Accent Recognition (#33) and Voice Emotion Detection (#36) for JERRY.
+Real-time Accent Recognition (#33) and Voice Emotion Detection (#36) for F.R.I.D.A.Y..
 
 Analyzes both:
   1. 16 kHz mono int16 PCM acoustic features (RMS dynamics, zero-crossing pitch proxy,

@@ -1,4 +1,4 @@
-"""Smart Home & IoT Device Control tool (`iot_control`) for JERRY (#34)."""
+"""Smart Home & IoT Device Control tool (`iot_control`) for F.R.I.D.A.Y. (#34)."""
 
 from __future__ import annotations
 

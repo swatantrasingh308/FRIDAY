@@ -38,7 +38,7 @@ class MeetInterviewHost:
         self.auto_voice_reply: bool = True
         self.auto_chat_reply: bool = False
         self.default_slot_min: int = 20
-        self.host_name: str = "Jerry"
+        self.host_name: str = "F.R.I.D.A.Y."
 
         self._screen_context: str = ""
         self._screen_updated_at: float = 0.0

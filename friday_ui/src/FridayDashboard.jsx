@@ -1,0 +1,113 @@
+import React,{useRef,useState,useEffect,useCallback} from 'react';
+import Header from './components/Header.jsx';
+import ControlSidebar from './components/ControlSidebar.jsx';
+import HologramAvatar from './components/HologramAvatar.jsx';
+import HudRings from './components/HudRings.jsx';
+import VoiceVisualizer from './components/VoiceVisualizer.jsx';
+import ActivityLog from './components/ActivityLog.jsx';
+import FileUpload from './components/FileUpload.jsx';
+import CommandInput from './components/CommandInput.jsx';
+import SettingsDialog from './components/SettingsDialog.jsx';
+import {SpeechEngine} from './engine/SpeechEngine.js';
+import {demoCommand} from './engine/demoCommands.js';
+const STORAGE_KEY='friday_ui_display_prefs_v1';
+const defaults={voiceName:'',lang:'en-IN',rate:1,pitch:1,hud:true,particles:true,hologram:true,scan:true,lightIntensity:1,reduceMotion:false};
+function loadPrefs(){
+ try{const raw=localStorage.getItem(STORAGE_KEY);const parsed=raw?JSON.parse(raw):{};return {...defaults,...parsed,reduceMotion:parsed.reduceMotion??window.matchMedia('(prefers-reduced-motion: reduce)').matches};}
+ catch{return {...defaults,reduceMotion:window.matchMedia('(prefers-reduced-motion: reduce)').matches};}
+}
+const id=()=>globalThis.crypto?.randomUUID?.()||Math.random().toString(36).slice(2);
+const record=(role,text)=>({id:id(),role,text:String(text),time:new Date().toLocaleTimeString('en-GB',{hour12:false})});
+const initial=()=>[record('SYS','F.R.I.D.A.Y. interface initialized.'),record('F.R.I.D.A.Y.','Good day, boss. I am ready for your command.')];
+/** Embed this component in your existing React UI.
+ * onCommand(text,{files,signal}) -> {text, audioUrl?, visemes?}
+ * onAction(action) -> handled boolean/Promise<boolean>, optional
+ * onReady(api) exposes speak, playAudio, beginExternal, pushViseme, stop, log.
+ */
+export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,onStop}){
+ const [entries,setEntries]=useState(initial),[files,setFiles]=useState([]),[mode,setMode]=useState('idle');
+ const [settings,setSettings]=useState(loadPrefs);
+ const [dialog,setDialog]=useState(null),[mic,setMic]=useState(false),[busy,setBusy]=useState(false),[online,setOnline]=useState(navigator.onLine);
+ const engine=useRef(null),recognizer=useRef(null),abort=useRef(null),latest=useRef({}),root=useRef(null);
+ const log=useCallback((role,text)=>setEntries(prev=>[...prev.slice(-199),record(role,text)]),[]);
+ const status=busy?'Processing command…':mode!=='idle'?'Speaking response…':mic?'Listening for your voice…':onCommand?'System ready. Awaiting command…':'Demo ready. Awaiting command…';
+ latest.current={settings,files,onCommand,log};
+ const stopMic=useCallback(()=>{try{recognizer.current?.abort();}catch{}recognizer.current=null;setMic(false);},[]);
+ const stop=useCallback(()=>{abort.current?.abort();abort.current=null;setBusy(false);engine.current?.stop();stopMic();onStop?.();},[stopMic,onStop]);
+ useEffect(()=>{try{localStorage.setItem(STORAGE_KEY,JSON.stringify(settings));}catch{}},[settings]);
+ useEffect(()=>{
+  const instance=new SpeechEngine(setMode,msg=>log('SYS',msg));
+  engine.current=instance;
+  // This API also accepts a custom backend's timed viseme events.
+  const api={speak:(text,opts={})=>instance.speak(text,{...latest.current.settings,...opts}),playAudio:(...args)=>instance.playAudio(...args),beginExternal:()=>instance.beginExternal(),pushViseme:(...args)=>instance.pushViseme(...args),pushShape:(...args)=>instance.pushShape?.(...args),setInputLevel:(lvl)=>instance.setInputLevel?.(lvl),stop:()=>instance.stop(),log,frame:instance.frame};
+  onReady?.(api);
+  function reply(e){const detail=e.detail||{};if(detail.text)log('F.R.I.D.A.Y.',detail.text);if(detail.audioUrl)instance.playAudio(detail.audioUrl,detail.visemes);else if(detail.text)api.speak(detail.text);}
+  function hostLog(e){const d=e.detail||{};if(d.text)log(d.role||'SYS',d.text);}
+  function hostState(e){const st=String(e.detail?.state||'').toLowerCase();setMic(st==='listening'||st==='active'||st==='wake');if(st==='thinking'||st==='processing'){setBusy(true);}else{setBusy(false);}if(st==='idle'||st==='sleeping'||st==='muted'||st==='standby'){instance.stop();}}
+  function hostLevel(e){instance.setInputLevel?.(e.detail?.level??0);}
+  function viseme(e){const d=e.detail||{};if(d.end)instance.stop();else instance.pushViseme(d.viseme,d.energy,d.durationMs);}
+  window.addEventListener('friday:reply',reply);window.addEventListener('friday:log',hostLog);window.addEventListener('friday:state',hostState);window.addEventListener('friday:audioLevel',hostLevel);window.addEventListener('friday:viseme',viseme);
+  return()=>{window.removeEventListener('friday:reply',reply);window.removeEventListener('friday:log',hostLog);window.removeEventListener('friday:state',hostState);window.removeEventListener('friday:audioLevel',hostLevel);window.removeEventListener('friday:viseme',viseme);instance.dispose();engine.current=null;};
+ },[log,onReady]);
+ useEffect(()=>{const update=()=>setOnline(navigator.onLine);window.addEventListener('online',update);window.addEventListener('offline',update);return()=>{window.removeEventListener('online',update);window.removeEventListener('offline',update);};},[]);
+ useEffect(()=>{function key(e){if(e.key==='Escape'){stop();}else if(e.key==='F11'){/* native browser F11 still works */}}window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);},[stop]);
+ useEffect(()=>()=>{abort.current?.abort();try{recognizer.current?.abort();}catch{}},[]);
+ const say=useCallback((text)=>{log('F.R.I.D.A.Y.',text);engine.current?.speak(text,latest.current.settings);},[log]);
+ const submit=useCallback(async(text)=>{
+  if(!text?.trim())return;
+  stop();log('YOU',text);const controller=new AbortController();abort.current=controller;setBusy(true);
+  const state=latest.current;
+  try{
+   const handler=state.onCommand||demoCommand;
+   const result=await handler(text,{files:state.files.map(x=>x.file),signal:controller.signal});
+   if(controller.signal.aborted)return;
+   if(typeof result==='string'){say(result);}
+   else if(result){
+    if(result.text)log('F.R.I.D.A.Y.',result.text);
+    if(result.audioUrl||result.audioBlob)await engine.current?.playAudio(result.audioUrl||result.audioBlob,result.visemes||[]);
+    else if(result.text)engine.current?.speak(result.text,state.settings);
+   }
+  }catch(e){if(!controller.signal.aborted)log('SYS','Command failed: '+e.message);}
+  finally{if(abort.current===controller){abort.current=null;setBusy(false);}}
+ },[log,say,stop]);
+ const toggleMic=useCallback(()=>{
+  if(recognizer.current){stopMic();return;}
+  const R=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!R){log('SYS','Speech recognition is not supported in this browser. Use command input or connect your native microphone service.');return;}
+  engine.current?.stop();
+  const r=new R();r.lang=latest.current.settings.lang;r.interimResults=false;r.continuous=false;
+  r.onstart=()=>setMic(true);
+  r.onresult=e=>{const transcript=e.results[0][0].transcript;recognizer.current=null;setMic(false);submit(transcript);};
+  r.onerror=e=>{log('SYS','Microphone: '+e.error);setMic(false);recognizer.current=null;};
+  r.onend=()=>{if(recognizer.current===r)recognizer.current=null;setMic(false);};
+  recognizer.current=r;try{r.start();}catch(e){recognizer.current=null;setMic(false);log('SYS',e.message);}
+ },[stopMic,submit,log]);
+ const action=async(key)=>{
+  if(key==='hud'){setSettings(s=>({...s,hud:!s.hud}));return;}
+  if(onAction){try{if(await onAction(key))return;}catch(e){log('SYS',e.message);}}
+  if(key==='fullscreen'){try{if(document.fullscreenElement)await document.exitFullscreen();else await root.current.requestFullscreen();}catch(e){log('SYS','Fullscreen unavailable: '+e.message);}return;}
+  if(key==='settings'||key==='memory'){setDialog(key);return;}
+  if(key==='voice'){toggleMic();return;}
+  if(key==='brief'){say('It is '+new Date().toLocaleDateString('en-IN',{weekday:'long',month:'long',day:'numeric'})+'. The local interface is ready.'+(onCommand?'':' Connect your calendar to receive a real briefing.'));return;}
+  setDialog(key);
+ };
+ const addFiles=list=>{setFiles(prev=>[...prev,...list.map(file=>({id:id(),file}))]);log('SYS',list.length+' file(s) attached locally. No upload has been sent.');};
+ const feedback=type=>{onFeedback?.(type,entries.at(-1));if(type==='save'){const blob=new Blob([entries.map(e=>'['+e.time+'] '+e.role+': '+e.text).join('\n')],{type:'text/plain'});const u=URL.createObjectURL(blob);const a=document.createElement('a');a.href=u;a.download='friday-session.txt';a.click();setTimeout(()=>URL.revokeObjectURL(u),2000);}else log('SYS','Feedback marked: '+type);};
+ return <main ref={root} className="friday-app">
+  <Header/>
+  <div className="dashboard">
+   <ControlSidebar onAction={action} settings={settings} mic={mic} online={online} connected={Boolean(onCommand)}/>
+   <section className="center-stage" aria-label="F.R.I.D.A.Y. avatar">
+    <div className="art-stage"><HologramAvatar engine={engine} enabled={settings.hologram} scan={settings.scan} reduceMotion={settings.reduceMotion} lightIntensity={settings.lightIntensity??1}/><HudRings engine={engine} enabled={settings.hud} particles={settings.particles??true} reduceMotion={settings.reduceMotion} lightIntensity={settings.lightIntensity??1}/></div>
+    <VoiceVisualizer engine={engine} mode={mode} mic={mic} busy={busy} reduceMotion={settings.reduceMotion}/>
+   </section>
+   <aside className="right-column">
+    <ActivityLog entries={entries} onClear={()=>setEntries([])} onFeedback={feedback}/>
+    <FileUpload files={files} onAdd={addFiles} onRemove={fid=>setFiles(list=>list.filter(f=>f.id!==fid))} onPlay={file=>engine.current?.playAudio(file)}/>
+    <CommandInput onSubmit={submit} onStop={stop} onMic={toggleMic} mic={mic} status={status} busy={busy}/>
+   </aside>
+  </div>
+  <footer className="footer"><span>[ESC] Stop · [F11] Fullscreen</span><span>{onCommand?'HOST INTEGRATED':'LOCAL UI DEMO'} · DIMISI TECHNOLOGIES PVT LTD</span></footer>
+  <SettingsDialog kind={dialog} onClose={()=>setDialog(null)} settings={settings} setSettings={setSettings} entries={entries} connected={Boolean(onCommand)} onTest={()=>{setDialog(null);say('Hello, boss. My holographic systems are online. Facial synchronization and projection diagnostics are functioning normally.');}}/>
+ </main>;
+}

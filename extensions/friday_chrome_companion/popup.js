@@ -4,7 +4,7 @@ function refresh() {
   chrome.runtime.sendMessage({ type: "popup_status" }, (res) => {
     if (!res) { statusEl.textContent = "Extension idle."; return; }
     const cap = res.capture ? `Listening: Meet (${res.capture.meetingCode || "active"})` : "Not capturing audio.";
-    statusEl.textContent = `${res.connected ? "Bridge connected" : "Start JERRY desktop app"} • ${cap}`;
+    statusEl.textContent = `${res.connected ? "Bridge connected" : "Start F.R.I.D.A.Y. desktop app"} • ${cap}`;
   });
 }
 

@@ -9,7 +9,7 @@ Safety invariants:
   stops cleanly if user switches apps or the workstation locks.
 - Respects unsaved documents and preserves the user's clipboard.
 - Fresh output verification rejects pre-existing stale files on failed exports.
-- Cooperative CancellationToken connected to Interrupt [ESC] & "Jerry, stop".
+- Cooperative CancellationToken connected to Interrupt [ESC] & "F.R.I.D.A.Y., stop".
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ _WIN_HIDE = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" el
 
 
 class CancellationToken:
-    """Thread-safe cooperative cancel flag shared by Interrupt & 'Jerry, stop'."""
+    """Thread-safe cooperative cancel flag shared by Interrupt & 'F.R.I.D.A.Y., stop'."""
 
     def __init__(self) -> None:
         self._ev = threading.Event()
@@ -318,7 +318,7 @@ class DesktopController:
             )
 
     def stop_owned_processes(self) -> int:
-        """Stop ONLY processes started by JERRY for this task."""
+        """Stop ONLY processes started by F.R.I.D.A.Y. for this task."""
         stopped = 0
         try:
             import psutil

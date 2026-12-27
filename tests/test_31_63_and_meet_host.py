@@ -41,7 +41,7 @@ class Upgrades31To63Tests(unittest.TestCase):
             self.assertEqual(loaded["identity"]["name"]["value"], "Shekhar Dixit")
 
             mm.save_session_checkpoint(
-                ["User: Open Google Meet host", "Jerry: Schedule loaded"],
+                ["User: Open Google Meet host", "F.R.I.D.A.Y.: Schedule loaded"],
                 objective="Host candidate interviews",
                 language="en",
             )

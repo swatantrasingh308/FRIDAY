@@ -49,6 +49,8 @@ dist_release/
 venv/
 env/
 ENV/
+node_modules/
+friday_ui/node_modules/
 
 # ── Editors and operating systems ─────────────────────────────────────────────
 .vscode/

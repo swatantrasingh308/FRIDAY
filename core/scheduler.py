@@ -1,5 +1,5 @@
 """
-Intelligent Priority & Resource-Aware Process Scheduler for JERRY.
+Intelligent Priority & Resource-Aware Process Scheduler for F.R.I.D.A.Y..
 
 Schedules background/tool jobs by priority (HIGH > NORMAL > LOW) while
 observing live CPU, RAM, and battery constraints so low-priority background
@@ -39,7 +39,7 @@ class IntelligentScheduler:
         self._policy = "balanced"  # balanced | latency_first | throughput
         self._workers: list[threading.Thread] = []
         for idx in range(self._max_workers):
-            t = threading.Thread(target=self._worker_loop, daemon=True, name=f"JerrySched-{idx}")
+            t = threading.Thread(target=self._worker_loop, daemon=True, name=f"FridaySched-{idx}")
             t.start()
             self._workers.append(t)
 

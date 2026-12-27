@@ -1,5 +1,5 @@
 """
-Reusable custom PyQt6 widgets for the JERRY Indian Spider-Man Command Centre.
+Reusable custom PyQt6 widgets for the F.R.I.D.A.Y. Indian Spider-Man Command Centre.
 All visuals are vector-rendered or composited from standalone artwork assets —
 zero screenshots or fake static controls.
 """
@@ -272,7 +272,7 @@ class AngularCard(QWidget):
 
 class HeaderBanner(QWidget):
     """Full-width Indian twilight fort skyline header with DIMISI logo,
-    glowing Spider emblem + bold italic JERRY wordmark, and live clock."""
+    glowing Spider emblem + bold italic F.R.I.D.A.Y. wordmark, and live clock."""
 
     def __init__(self, owner_name: str, assistant_name: str,
                  settings_btn: QPushButton, clock_lbl: QLabel,
@@ -306,7 +306,7 @@ class HeaderBanner(QWidget):
         left_lay.addStretch()
         lay.addWidget(left_wrap, stretch=1)
 
-        # Center spacer — spider crest, JERRY wordmark, and subtitle painted
+        # Center spacer — spider crest, F.R.I.D.A.Y. wordmark, and subtitle painted
         # directly for crisp neon outline + zero clipping at any DPI scale.
         mid_spacer = QWidget()
         mid_spacer.setMinimumWidth(340)
@@ -328,7 +328,7 @@ class HeaderBanner(QWidget):
         lay.addWidget(right_wrap, stretch=1)
 
     def set_assistant_name(self, name: str) -> None:
-        self._assistant_name = (name or "JERRY").strip().upper()
+        self._assistant_name = (name or "F.R.I.D.A.Y.").strip().upper()
         self.update()
 
     def set_reduced_effects(self, enabled: bool) -> None:
@@ -426,7 +426,7 @@ class HeaderBanner(QWidget):
             sharp_header_style=True,
         )
 
-        # Bold italic futuristic JERRY wordmark with glowing crimson outline
+        # Bold italic futuristic F.R.I.D.A.Y. wordmark with glowing crimson outline
         text_cx = cx + 24
         word_f = logo_font(29)
         p.setFont(word_f)
@@ -454,7 +454,7 @@ class HeaderBanner(QWidget):
         p.setBrush(QBrush(qcol(Theme.TEXT_PRIMARY)))
         p.drawPath(word_path)
 
-        # Subtle subtitle under JERRY
+        # Subtle subtitle under F.R.I.D.A.Y.
         sub_f = ui_font(9, bold=True)
         sub_f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.9)
         p.setFont(sub_f)
@@ -559,11 +559,11 @@ class FooterBanner(QWidget):
 # ── Cinematic Startup Emblem Sequence ────────────────────────────────────────
 
 class StartupSplash(QWidget):
-    """Short non-blocking cinematic emblem fade overlay when JERRY launches."""
+    """Short non-blocking cinematic emblem fade overlay when F.R.I.D.A.Y. launches."""
 
     def __init__(self, assistant_name: str, owner_name: str, parent: QWidget):
         super().__init__(parent)
-        self._name = (assistant_name or "JERRY").upper()
+        self._name = (assistant_name or "F.R.I.D.A.Y.").upper()
         self._owner = owner_name
         self._logo_pm = _load_pixmap("dimisi_logo.png")
         self._progress = 0.0
@@ -618,7 +618,7 @@ class StartupSplash(QWidget):
             for k in range(3):
                 p.drawArc(box, int((base + k * 120) * 16), int(62 * 16))
 
-        # Spider emblem reveal (clean gap above JERRY wordmark)
+        # Spider emblem reveal (clean gap above F.R.I.D.A.Y. wordmark)
         draw_spider_emblem(
             p, cx, cy - 38, 78 * (0.86 + 0.14 * prog),
             fill=qcol(Theme.CRIMSON),

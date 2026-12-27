@@ -1,5 +1,5 @@
 """
-dashboard/server.py — JERRY Local HTTP Dashboard
+dashboard/server.py — F.R.I.D.A.Y. Local HTTP Dashboard
 
 Plain HTTP on port 8000 (no SSL warnings, no firewall issues).
 Security at the application layer: AES-256-CBC with session-key-derived key.
@@ -44,8 +44,8 @@ MAX_UPLOAD_MB = 500
 def _make_uploads_dir() -> Path:
     """Return (and create) the cross-platform uploads folder."""
     for candidate in [
-        Path.home() / "Downloads" / "JERRY Uploads",
-        Path.home() / "Documents" / "JERRY Uploads",
+        Path.home() / "Downloads" / "F.R.I.D.A.Y. Uploads",
+        Path.home() / "Documents" / "F.R.I.D.A.Y. Uploads",
         BASE_DIR / "uploads",
     ]:
         try:
@@ -77,7 +77,7 @@ _KEY_CHARS = [c for c in (string.ascii_uppercase + string.digits)
               if c not in ('O', 'I', 'L', '0', '1')]
 
 # ── AES-256-CBC ───────────────────────────────────────────────────────────────
-_AES_SALT = b'JERRY-DASHBOARD-v1'
+_AES_SALT = b'F.R.I.D.A.Y.-DASHBOARD-v1'
 
 
 def _derive_key(session_key: str) -> bytes:
@@ -119,8 +119,8 @@ def _ensure_network_access(port: int) -> None:
     if sys.platform == "win32":
         import ctypes, time
 
-        port_rule = f"JERRY Dashboard Port {port}"
-        prog_rule  = "JERRY Dashboard Python"
+        port_rule = f"F.R.I.D.A.Y. Dashboard Port {port}"
+        prog_rule  = "F.R.I.D.A.Y. Dashboard Python"
         py_exe     = sys.executable
 
         def _netsh_rule_exists(name: str) -> bool:
@@ -176,7 +176,7 @@ def _ensure_network_access(port: int) -> None:
             )
 
         bat_body = "\r\n".join(bat_lines) + "\r\n"
-        fd, bat_path = tempfile.mkstemp(suffix=".bat", prefix="jerry_fw_")
+        fd, bat_path = tempfile.mkstemp(suffix=".bat", prefix="friday_fw_")
         try:
             os.write(fd, bat_body.encode("mbcs"))   # Windows cmd.exe expects ANSI
             os.close(fd)
@@ -224,7 +224,7 @@ def _ensure_network_access(port: int) -> None:
                 print("[Dashboard] Refresh your phone browser to connect.")
             else:
                 print("[Dashboard] Setup was not allowed.")
-                print("[Dashboard] Phone connections may fail until JERRY is run as Administrator.")
+                print("[Dashboard] Phone connections may fail until F.R.I.D.A.Y. is run as Administrator.")
         except Exception as e:
             print(f"[Dashboard] Firewall setup error: {e}")
         finally:
@@ -381,8 +381,8 @@ def _ensure_certs() -> bool:
     plain HTTP, which still works — the QR code simply encodes http:// instead.
     """
     certs = BASE_DIR / "config" / "certs"
-    key_p = certs / "jerry.key"
-    crt_p = certs / "jerry.crt"
+    key_p = certs / "friday.key"
+    crt_p = certs / "friday.crt"
     if key_p.exists() and crt_p.exists():
         return True
 
@@ -403,7 +403,7 @@ def _ensure_certs() -> bool:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
         who = x509.Name([
-            x509.NameAttribute(NameOID.COMMON_NAME, "JERRY Dashboard"),
+            x509.NameAttribute(NameOID.COMMON_NAME, "F.R.I.D.A.Y. Dashboard"),
             x509.NameAttribute(NameOID.ORGANIZATION_NAME, "DIMISI TECHNOLOGIES PVT LTD"),
         ])
 
@@ -492,7 +492,7 @@ class DashboardServer:
     @staticmethod
     def _ssl_enabled() -> bool:
         certs = BASE_DIR / "config" / "certs"
-        return (certs / "jerry.key").exists() and (certs / "jerry.crt").exists()
+        return (certs / "friday.key").exists() and (certs / "friday.crt").exists()
 
     def get_url(self) -> str:
         proto = "https" if self._ssl_enabled() else "http"
@@ -606,7 +606,7 @@ class DashboardServer:
   h2{color:#f87171;margin-bottom:12px}p{color:#5e6a7e;font-size:14px}
 </style></head>
 <body><div><h2>Link Expired</h2>
-<p>Press <strong style="color:#dde3ed">Remote Control</strong> in JERRY to get a new QR code.</p>
+<p>Press <strong style="color:#dde3ed">Remote Control</strong> in F.R.I.D.A.Y. to get a new QR code.</p>
 </div></body></html>""")
 
             del self._pending_keys[key]
@@ -632,12 +632,12 @@ class DashboardServer:
 </style></head>
 <body>
 <script>
-  sessionStorage.setItem('jerry_token','{tok}');
-  sessionStorage.setItem('jerry_key','{key}');
-  localStorage.setItem('jerry_device_token','{dev_tok}');
+  sessionStorage.setItem('friday_token','{tok}');
+  sessionStorage.setItem('friday_key','{key}');
+  localStorage.setItem('friday_device_token','{dev_tok}');
   setTimeout(function(){{location.replace('/')}},400);
 </script>
-<p>Connecting to JERRY…</p>
+<p>Connecting to F.R.I.D.A.Y.…</p>
 </body></html>""")
 
         @app.post("/api/device-login")
@@ -870,8 +870,8 @@ class DashboardServer:
         """Second HTTPS server on PORT+1 sharing the same app and in-memory state.
         Chrome HTTPS-upgrades any bare IP:PORT the user types, so this port also needs TLS.
         User types IP:8001 → Chrome tries https → self-signed cert warning → accept once → done."""
-        ssl_key  = BASE_DIR / "config" / "certs" / "jerry.key"
-        ssl_cert = BASE_DIR / "config" / "certs" / "jerry.crt"
+        ssl_key  = BASE_DIR / "config" / "certs" / "friday.key"
+        ssl_cert = BASE_DIR / "config" / "certs" / "friday.crt"
         asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, PORT + 1)
         cfg = uvicorn.Config(
             self.app, host="0.0.0.0", port=PORT + 1, log_level="warning",
@@ -894,8 +894,8 @@ class DashboardServer:
         _ensure_certs()
 
         use_ssl  = self._ssl_enabled()
-        ssl_key  = BASE_DIR / "config" / "certs" / "jerry.key"
-        ssl_cert = BASE_DIR / "config" / "certs" / "jerry.crt"
+        ssl_key  = BASE_DIR / "config" / "certs" / "friday.key"
+        ssl_cert = BASE_DIR / "config" / "certs" / "friday.crt"
 
         if use_ssl:
             asyncio.create_task(self._serve_alias())
@@ -907,5 +907,5 @@ class DashboardServer:
 
         proto = "https" if use_ssl else "http"
         print(f"[Dashboard] {proto}://{self._ip}:{PORT}")
-        print("[Dashboard] Press 'Remote Control' in JERRY UI to get the QR code.")
+        print("[Dashboard] Press 'Remote Control' in F.R.I.D.A.Y. UI to get the QR code.")
         await uvicorn.Server(cfg).serve()

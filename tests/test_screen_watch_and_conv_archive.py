@@ -106,7 +106,7 @@ class ConversationArchiveTests(unittest.TestCase):
 
                 t1 = datetime(2026, 12, 26, 10, 15, 30)
                 rec1 = ConversationSessionRecorder(
-                    assistant_name="Jerry",
+                    assistant_name="F.R.I.D.A.Y.",
                     archive_dir=conv_dir,
                     notes_output_dir=notes_dir,
                     sync_memory_notes=True,
@@ -116,7 +116,7 @@ class ConversationArchiveTests(unittest.TestCase):
                     rec1.json_path.name,
                     r"^conversation_2026-12-26_10-15-30_[0-9a-f]{6}\.json$",
                 )
-                self.assertTrue(rec1.record_turn("user", "My key is AIzaSyDTestSecretKey123456789012345 — deploy Jerry now"))
+                self.assertTrue(rec1.record_turn("user", "My key is AIzaSyDTestSecretKey123456789012345 — deploy F.R.I.D.A.Y. now"))
                 self.assertTrue(rec1.record_turn("assistant", "Understood, starting release verification."))
                 rec1.record_tool_use("open_app")
 
@@ -142,7 +142,7 @@ class ConversationArchiveTests(unittest.TestCase):
                 # Second conversation starts later
                 t2 = datetime(2026, 12, 27, 9, 0, 5)
                 rec2 = ConversationSessionRecorder(
-                    assistant_name="Jerry",
+                    assistant_name="F.R.I.D.A.Y.",
                     archive_dir=conv_dir,
                     notes_output_dir=notes_dir,
                     sync_memory_notes=True,

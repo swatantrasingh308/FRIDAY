@@ -1,8 +1,8 @@
 """
-Seamless IoT Device Integration Hub (#34) for JERRY.
+Seamless IoT Device Integration Hub (#34) for F.R.I.D.A.Y..
 
 Supports:
-  - Stateful local smart-home device registry (%LOCALAPPDATA%/DIMISI/Jerry/iot_devices.json)
+  - Stateful local smart-home device registry (%LOCALAPPDATA%/DIMISI/FRIDAY/iot_devices.json)
   - Optional HTTP webhook transport (REST switches/scenes) and MQTT publish when `paho.mqtt` is installed
   - Safety confirmation metadata for sensitive actuators (locks, doors, high-temp HVAC)
 """

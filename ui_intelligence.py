@@ -1,5 +1,5 @@
 """
-Indian Spider-Man-themed PyQt6 UI components for JERRY's Adaptive Intelligence
+Indian Spider-Man-themed PyQt6 UI components for F.R.I.D.A.Y.'s Adaptive Intelligence
 and Reinforcement Learning system:
   - FeedbackBar: subtle inline response feedback strip beneath the Activity Log
   - IntelligenceOverlay: full Learning & Memory Dashboard accessible from ⚙
@@ -474,7 +474,7 @@ class IntelligenceOverlay(QWidget):
     def _export_data(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
             self, "Export Personalization Data",
-            str(Path.home() / "jerry_intelligence_export.json"),
+            str(Path.home() / "friday_intelligence_export.json"),
             "JSON (*.json)",
         )
         if path:

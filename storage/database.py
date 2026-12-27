@@ -1,5 +1,5 @@
 """
-Thread-safe SQLite storage backend for JERRY's Adaptive Intelligence system.
+Thread-safe SQLite storage backend for F.R.I.D.A.Y.'s Adaptive Intelligence system.
 
 Uses WAL journal mode, foreign-key enforcement, and a process-local RLock so
 background evaluation, audio/tool threads, and the Qt UI thread can safely
@@ -21,9 +21,9 @@ from core.security import user_data_dir
 
 def _default_db_path() -> Path:
     if getattr(sys, "frozen", False):
-        up = user_data_dir() / "jerry_intelligence.db"
+        up = user_data_dir() / "friday_intelligence.db"
         if not up.is_file():
-            bundled = Path(__file__).resolve().parent / "jerry_intelligence.db"
+            bundled = Path(__file__).resolve().parent / "friday_intelligence.db"
             if bundled.is_file():
                 try:
                     up.parent.mkdir(parents=True, exist_ok=True)
@@ -31,7 +31,7 @@ def _default_db_path() -> Path:
                 except Exception:
                     pass
         return up
-    return Path(__file__).resolve().parent / "jerry_intelligence.db"
+    return Path(__file__).resolve().parent / "friday_intelligence.db"
 
 
 _SCHEMA = """

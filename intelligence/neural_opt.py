@@ -1,5 +1,5 @@
 """
-Neural Network Optimization & Compact Preference/Intent Scoring for JERRY.
+Neural Network Optimization & Compact Preference/Intent Scoring for F.R.I.D.A.Y..
 
 Provides:
 - QuantizedMLP: a 2-layer NumPy neural network (SiLU + AdamW + weight decay +

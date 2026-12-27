@@ -124,8 +124,8 @@ def is_configured() -> bool:
 
 
 def get_assistant_name() -> str:
-    """Return the configured assistant name, or 'Jerry' if not set."""
-    return load_api_keys().get("assistant_name", "Jerry") or "Jerry"
+    """Return the configured assistant name, or 'F.R.I.D.A.Y.' if not set."""
+    return load_api_keys().get("assistant_name", "F.R.I.D.A.Y.") or "F.R.I.D.A.Y."
 
 
 def get_owner_name() -> str:
@@ -146,7 +146,7 @@ def get_user_name() -> str:
 def save_assistant_config(assistant_name: str, user_name: str) -> None:
     """Persist assistant name and user name to config."""
     _patch_config(
-        assistant_name=assistant_name.strip() or "Jerry",
+        assistant_name=assistant_name.strip() or "F.R.I.D.A.Y.",
         user_name=user_name.strip(),
     )
 
@@ -154,8 +154,8 @@ def save_assistant_config(assistant_name: str, user_name: str) -> None:
 # ── Assistant voice ──────────────────────────────────────────────────────────
 # Gemini Live prebuilt voices. Names are proper nouns — identical in every
 # language, so this list is safe to show verbatim in any locale.
-AVAILABLE_VOICES = ["Charon", "Puck", "Kore", "Fenrir", "Aoede"]
-DEFAULT_VOICE    = "Charon"
+AVAILABLE_VOICES = ["Kore", "Aoede", "Charon", "Puck", "Fenrir"]
+DEFAULT_VOICE    = "Kore"
 DEFAULT_OWNER    = "DIMISI TECHNOLOGIES PVT LTD"
 
 
@@ -421,9 +421,9 @@ def save_plugin_enabled(plugin_name: str, enabled: bool) -> None:
 DEFAULT_VOICE_PROFILES: dict[str, dict] = {
     "commander": {
         "name": "Commander",
-        "live_voice": "Charon",
+        "live_voice": "Kore",
         "offline_engine": "edgetts",
-        "offline_voice": "en-US-GuyNeural",
+        "offline_voice": "en-US-JennyNeural",
         "speech_rate": 1.0,
         "pitch_shift": 0.0,
         "tone_style": "direct",
@@ -443,10 +443,10 @@ DEFAULT_VOICE_PROFILES: dict[str, dict] = {
     },
     "rapid": {
         "name": "Fast Ops",
-        "live_voice": "Fenrir",
+        "live_voice": "Kore",
         "offline_engine": "edgetts",
-        "offline_voice": "en-IN-PrabhatNeural",
-        "speech_rate": 1.18,
+        "offline_voice": "en-IN-NeerjaNeural",
+        "speech_rate": 1.12,
         "pitch_shift": 0.0,
         "tone_style": "analytical",
         "verbosity": "concise",
@@ -454,9 +454,9 @@ DEFAULT_VOICE_PROFILES: dict[str, dict] = {
     },
     "bilingual": {
         "name": "Hindi / Hinglish",
-        "live_voice": "Puck",
+        "live_voice": "Aoede",
         "offline_engine": "edgetts",
-        "offline_voice": "hi-IN-MadhurNeural",
+        "offline_voice": "hi-IN-SwaraNeural",
         "speech_rate": 1.0,
         "pitch_shift": 0.0,
         "tone_style": "friendly",
@@ -655,7 +655,7 @@ def save_meet_host_config(updates: dict) -> dict:
 # ── Continuous Screen Vision (Master-Permission Gated) ───────────────────────
 
 def get_continuous_screen_allowed() -> bool:
-    """True only when Master has explicitly allowed JERRY continuous screen vision."""
+    """True only when Master has explicitly allowed F.R.I.D.A.Y. continuous screen vision."""
     return bool(load_api_keys().get("allow_continuous_screen", False))
 
 

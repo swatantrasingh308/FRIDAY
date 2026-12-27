@@ -1,5 +1,5 @@
 """
-Interactive Data Visualization Tool (`data_viz`) for JERRY (#47).
+Interactive Data Visualization Tool (`data_viz`) for F.R.I.D.A.Y. (#47).
 
 Generates standalone interactive HTML + inline SVG dashboards (bar, line, pie,
 metric cards, and interview queue charts) saved safely under local data / user home,
@@ -25,7 +25,7 @@ def render_chart_html(
     chart_type: str = "bar",
     subtitle: str = "",
 ) -> str:
-    safe_title = html.escape(title or "JERRY Data Visualization")
+    safe_title = html.escape(title or "F.R.I.D.A.Y. Data Visualization")
     safe_sub = html.escape(subtitle or "")
     pts = list(zip(labels, [float(v) for v in values]))
     max_v = max((abs(v) for _, v in pts), default=1.0) or 1.0
@@ -88,7 +88,7 @@ th,td{{border-bottom:1px solid #162B4D;padding:8px 10px;text-align:left;font-siz
 
 def data_viz(parameters: dict | None = None, **_kwargs) -> str:
     params = parameters or {}
-    title = str(params.get("title", "JERRY Metrics Chart") or "JERRY Metrics Chart")
+    title = str(params.get("title", "F.R.I.D.A.Y. Metrics Chart") or "F.R.I.D.A.Y. Metrics Chart")
     chart_type = str(params.get("chart_type", "bar") or "bar").lower()
     raw_labels = params.get("labels") or []
     raw_values = params.get("values") or []

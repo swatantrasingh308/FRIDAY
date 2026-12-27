@@ -67,7 +67,7 @@ class CorrectionEngine:
         self.privacy = privacy
 
     def detect_correction(self, user_text: str) -> dict[str, Any] | None:
-        """Return structured correction info if `user_text` corrects JERRY."""
+        """Return structured correction info if `user_text` corrects F.R.I.D.A.Y.."""
         txt = (user_text or "").strip()
         if not txt or not _CORRECTION_TRIGGER_RE.search(txt):
             return None

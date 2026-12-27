@@ -1,4 +1,4 @@
-// JERRY Google Meet Host Content Adapter (strictly scoped to meet.google.com)
+// F.R.I.D.A.Y. Google Meet Host Content Adapter (strictly scoped to meet.google.com)
 // - Reports participant presence, video tiles, captions, and screen sharing state.
 // - Executes typed Interview Host DOM commands ONLY when explicitly armed by the user.
 
@@ -64,7 +64,7 @@
     }
 
     if (!hostArmed) {
-      sendResponse({ ok: false, status: "HOST_NOT_ARMED", message: "Arm Interview Host Mode in JERRY Companion first." });
+      sendResponse({ ok: false, status: "HOST_NOT_ARMED", message: "Arm Interview Host Mode in F.R.I.D.A.Y. Companion first." });
       return false;
     }
 
@@ -72,7 +72,7 @@
       const box = document.querySelector("textarea[aria-label*='Send a message' i], textarea");
       const btn = document.querySelector("button[aria-label*='Send a message' i]");
       if (!box) {
-        sendResponse({ ok: false, message: "Open the Meet chat panel first so JERRY can send the reply." });
+        sendResponse({ ok: false, message: "Open the Meet chat panel first so F.R.I.D.A.Y. can send the reply." });
         return false;
       }
       box.value = String(msg.query || "");

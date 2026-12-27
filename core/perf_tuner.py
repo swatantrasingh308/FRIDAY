@@ -1,5 +1,5 @@
 """
-Automated Performance Tuning Engine for JERRY.
+Automated Performance Tuning Engine for F.R.I.D.A.Y..
 
 Profiles live CPU, RAM, battery state, and tool/API latency to dynamically adjust:
 - UI HUD refresh interval & reduced-effects threshold

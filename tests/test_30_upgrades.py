@@ -36,7 +36,7 @@ class DurableGeminiKeyTests(unittest.TestCase):
             user_dir = Path(tmp) / "appdata"
             user_dir.mkdir(parents=True, exist_ok=True)
             cfg_file.write_text(json.dumps({
-                "assistant_name": "Jerry",
+                "assistant_name": "F.R.I.D.A.Y.",
                 "ui_color": "#00d4ff",
                 "voice_name": "Charon",
                 "gemini_api_key": "",
@@ -61,21 +61,21 @@ class DurableGeminiKeyTests(unittest.TestCase):
                 self.assertTrue(cm.is_configured())
                 saved = json.loads(cfg_file.read_text(encoding="utf-8"))
                 # Existing keys MUST be preserved
-                self.assertEqual(saved["assistant_name"], "Jerry")
+                self.assertEqual(saved["assistant_name"], "F.R.I.D.A.Y.")
                 self.assertEqual(saved["ui_color"], "#00d4ff")
                 self.assertEqual(saved["voice_name"], "Charon")
                 self.assertEqual(cm.get_gemini_key(), fake_key)
 
                 # Even if api_keys.json is overwritten/cleared externally, get_gemini_key recovers from secret/DPAPI store
-                cfg_file.write_text(json.dumps({"assistant_name": "Jerry"}), encoding="utf-8")
+                cfg_file.write_text(json.dumps({"assistant_name": "F.R.I.D.A.Y."}), encoding="utf-8")
                 self.assertEqual(cm.get_gemini_key(), fake_key)
                 self.assertTrue(cm.is_configured())
 
     def test_is_auth_key_error_does_not_falsely_flag_1007_protocol(self):
-        import main as jerry_main
-        self.assertFalse(jerry_main._is_auth_key_error("1007 None. Invalid frame payload data"))
-        self.assertFalse(jerry_main._is_auth_key_error("WebSocket closed 1007 invalid argument in setup"))
-        self.assertTrue(jerry_main._is_auth_key_error("API key not valid. Please pass a valid API key. (API_KEY_INVALID)"))
+        import main as friday_main
+        self.assertFalse(friday_main._is_auth_key_error("1007 None. Invalid frame payload data"))
+        self.assertFalse(friday_main._is_auth_key_error("WebSocket closed 1007 invalid argument in setup"))
+        self.assertTrue(friday_main._is_auth_key_error("API key not valid. Please pass a valid API key. (API_KEY_INVALID)"))
 
 
 class ThirtyUpgradesTests(unittest.TestCase):
@@ -241,7 +241,7 @@ class ThirtyUpgradesTests(unittest.TestCase):
         from actions.file_processor import _detect_type, file_processor
 
         toml_p = self.tmp_dir / "app.toml"
-        toml_p.write_text('[app]\nname = "Jerry"\nversion = 2\n', encoding="utf-8")
+        toml_p.write_text('[app]\nname = "F.R.I.D.A.Y."\nversion = 2\n', encoding="utf-8")
         nb_p = self.tmp_dir / "analysis.ipynb"
         nb_p.write_text(json.dumps({"cells": [{"cell_type": "code", "source": ["print(42)"]}], "metadata": {"kernelspec": {"language": "python"}}}), encoding="utf-8")
         html_p = self.tmp_dir / "page.html"
@@ -363,7 +363,7 @@ class ThirtyUpgradesTests(unittest.TestCase):
 
     def test_17_offline_capability(self):
         from core.offline_engine import summarize_offline, handle_offline_command
-        text = "Python is fast for prototyping. JERRY runs offline diagnostics cleanly. Always check AST before saving files. Tests prevent regressions."
+        text = "Python is fast for prototyping. F.R.I.D.A.Y. runs offline diagnostics cleanly. Always check AST before saving files. Tests prevent regressions."
         s = summarize_offline(text, max_sentences=2)
         self.assertTrue(len(s) > 10)
         res = handle_offline_command("check system status cpu and ram")
@@ -385,7 +385,7 @@ class ThirtyUpgradesTests(unittest.TestCase):
 
     def test_20_21_code_ast_validation_and_debugger(self):
         from actions.code_helper import _validate_and_fix_code
-        from core.debugger import check_python_ast, parse_traceback, trace_python_snippet, collect_jerry_diagnostics
+        from core.debugger import check_python_ast, parse_traceback, trace_python_snippet, collect_friday_diagnostics
 
         code, note = _validate_and_fix_code("def add(a, b):\n    return a + b\n", "python", "add numbers", model=None)
         self.assertIn("passed", note.lower())
@@ -397,7 +397,7 @@ class ThirtyUpgradesTests(unittest.TestCase):
         self.assertIn("6", tr["stdout"])
         tb = parse_traceback('Traceback (most recent call last):\n  File "demo.py", line 4, in f\nValueError: bad input')
         self.assertEqual(tb["error_type"], "ValueError")
-        diag = collect_jerry_diagnostics()
+        diag = collect_friday_diagnostics()
         self.assertIn("tool_runtime", diag)
         self.assertIn("perf_tuner", diag)
 
@@ -474,7 +474,7 @@ class ThirtyUpgradesTests(unittest.TestCase):
         self.assertIn(rep["tier"], ("high_perf", "balanced", "power_saver"))
         self.assertGreaterEqual(rep["hud_interval_ms"], 16)
 
-    def test_voice_open_jerry_self_activation_and_alternatives(self):
+    def test_voice_open_friday_self_activation_and_alternatives(self):
         from actions.open_app import open_app
         from core.custom_wake import CustomWakeEngine
 
@@ -482,22 +482,22 @@ class ThirtyUpgradesTests(unittest.TestCase):
         class _DummyUI:
             def activate_window(self):
                 calls["activated"] += 1
-        res = open_app({"app_name": "Jerry"}, player=_DummyUI())
+        res = open_app({"app_name": "F.R.I.D.A.Y."}, player=_DummyUI())
         self.assertEqual(calls["activated"], 1)
         self.assertIn("open and active", res.lower())
 
         heard = []
         eng = CustomWakeEngine(on_wake=heard.append)
         cfg = eng.configure_atomic(
-            "Hey Jerry",
-            alternatives=["Open Jerry", "Show Jerry"],
+            "Hey F.R.I.D.A.Y.",
+            alternatives=["Open F.R.I.D.A.Y.", "Show F.R.I.D.A.Y."],
             enabled=True,
             load_backend=False,
         )
         self.assertTrue(cfg["ok"])
-        ev = eng.process_transcript("open jerry and check cpu", now=20.0)
+        ev = eng.process_transcript("open friday and check cpu", now=20.0)
         self.assertIsNotNone(ev)
-        self.assertEqual(ev.phrase, "open jerry")
+        self.assertEqual(ev.phrase, "open friday")
         self.assertEqual(len(heard), 1)
 
 

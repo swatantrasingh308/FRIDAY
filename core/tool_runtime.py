@@ -1,5 +1,5 @@
 """
-Fast Tool Runtime, TTL/LRU Cache & Telemetry for JERRY.
+Fast Tool Runtime, TTL/LRU Cache & Telemetry for F.R.I.D.A.Y..
 
 Reduces tool latency via:
 - Thread-safe bounded TTL cache for pure/read-only lookups (system_status, weather, web_search, recall)
@@ -32,7 +32,7 @@ _READONLY_TTL_DEFAULTS: dict[str, float] = {
 _SERIAL_TOOLS = {
     "file_controller", "computer_control", "computer_settings",
     "desktop", "send_message", "code_helper", "dev_agent",
-    "open_app", "undo", "save_memory", "reminder", "shutdown_jerry",
+    "open_app", "undo", "save_memory", "reminder", "shutdown_friday",
 }
 
 

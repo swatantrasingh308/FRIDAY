@@ -1,5 +1,5 @@
 """
-Predictive Task & Next-Action Suggestion Engine for JERRY.
+Predictive Task & Next-Action Suggestion Engine for F.R.I.D.A.Y..
 
 Learns sequential task transitions from real SQLite episodes/interactions,
 combines them with active context (recent files, failed actions, time of day,

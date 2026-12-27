@@ -1,5 +1,5 @@
 """
-Multi-layer intelligent memory architecture for JERRY:
+Multi-layer intelligent memory architecture for F.R.I.D.A.Y.:
 - ShortTermMemory: active conversation turns, objective, task chain, files,
   temporary instructions, pronoun/reference resolution, interrupted tasks.
 - LongTermMemory: persistent SQLite store scoped by user_id & project_id with

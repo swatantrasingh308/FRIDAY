@@ -1,5 +1,5 @@
 """
-Unit & integration tests for JERRY Windows 11 Desktop Lifecycle & Custom Voice Wake:
+Unit & integration tests for F.R.I.D.A.Y. Windows 11 Desktop Lifecycle & Custom Voice Wake:
   - Launch argument parsing (--fullscreen / --background / --settings precedence)
   - Custom wake phrase validation (empty, too short, common single-word, Devanagari warning)
   - Exact single-breath phrase + command segmentation (and zero match on old/unrelated phrases)
@@ -111,10 +111,10 @@ class TestCustomWakeEngine(unittest.TestCase):
         self.assertEqual(eng.active_phrase, "Hey Alfred")
 
         # Valid replace makes old phrase stop matching immediately
-        r3 = eng.configure_atomic("Suno Jerry", enabled=True, load_backend=False)
+        r3 = eng.configure_atomic("Suno F.R.I.D.A.Y.", enabled=True, load_backend=False)
         self.assertTrue(r3["ok"])
         self.assertIsNone(eng.process_transcript("Hey Alfred open Chrome", now=10.0))
-        ev = eng.process_transcript("Suno Jerry open Chrome", now=10.0)
+        ev = eng.process_transcript("Suno F.R.I.D.A.Y. open Chrome", now=10.0)
         self.assertIsNotNone(ev)
         self.assertEqual(ev.command, "open chrome")
         self.assertEqual(len(events), 1)
@@ -185,7 +185,7 @@ class TestCustomWakeEngine(unittest.TestCase):
 
             if os.name == "nt":
                 res = create_or_repair_desktop_shortcut(
-                    assistant_name="JerryTest",
+                    assistant_name="FridayTest",
                     desktop_dir=Path(td),
                     target_override=(sys.executable, "--fullscreen", str(ROOT)),
                 )
@@ -193,11 +193,11 @@ class TestCustomWakeEngine(unittest.TestCase):
                 self.assertTrue(Path(res["shortcut"]).is_file())
 
     def test_unk_stripping_and_fuzzy_live_matching(self):
-        self.assertEqual(normalize_phrase("open jerry [unk]"), "open jerry")
+        self.assertEqual(normalize_phrase("open friday [unk]"), "open friday")
         eng = CustomWakeEngine()
         eng.configure_atomic(
-            "Get Up Jerry Boy",
-            alternatives=["Open Jerry"],
+            "Get Up Friday",
+            alternatives=["Open Friday"],
             sensitivity=1.0,
             enabled=True,
             load_backend=False,
@@ -205,12 +205,12 @@ class TestCustomWakeEngine(unittest.TestCase):
         # Strict mode ignores non-matching text
         self.assertIsNone(eng.process_transcript("open chrome", now=10.0, fuzzy=True))
         # Fuzzy live mode tolerates slight Vosk mishearing without hardcoded fallbacks
-        ev1 = eng.process_transcript("open gerry", now=20.0, fuzzy=True)
+        ev1 = eng.process_transcript("open frida", now=20.0, fuzzy=True)
         self.assertIsNotNone(ev1)
-        self.assertEqual(ev1.phrase, "open jerry")
-        ev2 = eng.process_transcript("get a jerry boy check cpu", now=30.0, fuzzy=True)
+        self.assertEqual(ev1.phrase, "open friday")
+        ev2 = eng.process_transcript("get up frida check cpu", now=30.0, fuzzy=True)
         self.assertIsNotNone(ev2)
-        self.assertEqual(ev2.phrase, "get up jerry boy")
+        self.assertEqual(ev2.phrase, "get up friday")
         self.assertEqual(ev2.command, "check cpu")
 
     def test_overlay_save_clears_active_test_mode(self):
@@ -230,7 +230,7 @@ class TestCustomWakeEngine(unittest.TestCase):
             ov = LaunchWakeOverlay(cfg_path, wake_engine=eng)
             ov._toggle_test()
             self.assertTrue(eng.test_mode)
-            ov._phrase_edit.setText("Open Jerry")
+            ov._phrase_edit.setText("Open F.R.I.D.A.Y.")
             ov._chk_wake.setChecked(True)
             ov._save_and_apply()
             self.assertFalse(eng.test_mode)

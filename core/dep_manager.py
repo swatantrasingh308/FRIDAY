@@ -1,5 +1,5 @@
 """
-Automated System Dependency Management (#50) for JERRY.
+Automated System Dependency Management (#50) for F.R.I.D.A.Y..
 
 Audits requirements.txt / installed Python distributions using stdlib importlib.metadata,
 checks version satisfaction safely without mutating the environment unless explicitly confirmed.

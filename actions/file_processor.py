@@ -1,5 +1,5 @@
 """
-file_processor.py — JERRY Universal File Processor
+file_processor.py — F.R.I.D.A.Y. Universal File Processor
 
 Supported types:
   image   → describe, ocr, resize, convert, compress, crop

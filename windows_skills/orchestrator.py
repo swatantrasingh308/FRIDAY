@@ -36,7 +36,7 @@ from windows_skills.teach_workflow import TeachingSession, WorkflowStore
 from windows_skills.win_settings import WindowsSettingsManager, detect_windows_info
 
 
-_STOP_PHRASES = re.compile(r"(?i)\b(jerry,?\s*stop|stop\s+now|cancel\s+workflow|ruko|band\s+karo)\b")
+_STOP_PHRASES = re.compile(r"(?i)\b(friday,?\s*stop|stop\s+now|cancel\s+workflow|ruko|band\s+karo)\b")
 
 
 class WindowsSkillsManager:
@@ -56,7 +56,7 @@ class WindowsSkillsManager:
         self.active_teaching: TeachingSession | None = None
         self._recent_events: list[dict[str, Any]] = []
 
-    # ── Cancellation ("Jerry, stop" / Interrupt [ESC]) ──────────────────────
+    # ── Cancellation ("F.R.I.D.A.Y., stop" / Interrupt [ESC]) ──────────────────────
 
     def cancel_active(self) -> ActionResult:
         """Immediately halt queued/active Windows skill steps & stop owned procs."""
@@ -68,7 +68,7 @@ class WindowsSkillsManager:
         self._log_event("cancel", "active_workflow", f"Cancelled (stopped {stopped} owned proc)", "cancelled")
         return ActionResult(
             ok=True, status="cancelled",
-            message=f"Active workflow cancelled. Stopped {stopped} process(es) started by JERRY.",
+            message=f"Active workflow cancelled. Stopped {stopped} process(es) started by F.R.I.D.A.Y..",
         )
 
     def reset_cancel(self) -> None:
@@ -122,7 +122,7 @@ class WindowsSkillsManager:
             return res.model_dump()
 
         # Microphone check
-        if re.search(r"(?i)\b(?:fix|check|diagnose)\s+(?:my\s+|jerry'?s\s+)?mic(?:rophone)?\b", t):
+        if re.search(r"(?i)\b(?:fix|check|diagnose)\s+(?:my\s+|friday'?s\s+)?mic(?:rophone)?\b", t):
             info = self.settings.check_microphone_privacy()
             msg = (
                 f"Mic input available: {info['input_device_available']} ({info['input_device_name'] or 'none'}); "
@@ -172,7 +172,7 @@ class WindowsSkillsManager:
 
         return {
             "ok": False, "status": "needs_teaching",
-            "message": "No verified Windows workflow matched this request. Use 'Teach JERRY' to demonstrate it.",
+            "message": "No verified Windows workflow matched this request. Use 'Teach F.R.I.D.A.Y.' to demonstrate it.",
         }
 
     # ── Capability Report (strictly real evidence only!) ────────────────────

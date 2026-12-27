@@ -1,5 +1,5 @@
 """
-Dynamic Interface Animation Helpers for JERRY (PyQt6).
+Dynamic Interface Animation Helpers for F.R.I.D.A.Y. (PyQt6).
 
 Provides reusable, GPU-friendly fade-in / slide-in / pulse animations for
 overlays and HUD cards while strictly respecting reduced_effects mode.

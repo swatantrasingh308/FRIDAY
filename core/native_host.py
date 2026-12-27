@@ -1,10 +1,10 @@
 """
-Chrome Native Messaging Host for the JERRY Companion MV3 Extension.
+Chrome Native Messaging Host for the F.R.I.D.A.Y. Companion MV3 Extension.
 
 Protocol:
   - Chrome ↔ Host: 4-byte little-endian length-prefixed UTF-8 JSON on stdin/stdout.
-  - Host ↔ JERRY Desktop: localhost NDJSON on 127.0.0.1:<port> authenticated with
-    the per-user session token from %LOCALAPPDATA%\\DIMISI\\JERRY\\bridge_info.json.
+  - Host ↔ F.R.I.D.A.Y. Desktop: localhost NDJSON on 127.0.0.1:<port> authenticated with
+    the per-user session token from %LOCALAPPDATA%\\DIMISI\\F.R.I.D.A.Y.\\bridge_info.json.
   - Restricted strictly to narrow tab/session/Meet-audio messages. Zero shell access.
 """
 
@@ -21,8 +21,8 @@ from pathlib import Path
 
 def _bridge_info_path() -> Path:
     if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
-        return Path(os.environ["LOCALAPPDATA"]) / "DIMISI" / "JERRY" / "bridge_info.json"
-    return Path.home() / ".jerry" / "bridge_info.json"
+        return Path(os.environ["LOCALAPPDATA"]) / "DIMISI" / "F.R.I.D.A.Y." / "bridge_info.json"
+    return Path.home() / ".friday" / "bridge_info.json"
 
 
 def _read_native_msg() -> dict | None:
@@ -52,7 +52,7 @@ def _write_native_msg(obj: dict) -> None:
 def main() -> int:
     info_path = _bridge_info_path()
     if not info_path.is_file():
-        _write_native_msg({"type": "error", "message": "JERRY desktop app is not running."})
+        _write_native_msg({"type": "error", "message": "F.R.I.D.A.Y. desktop app is not running."})
         return 1
 
     info = json.loads(info_path.read_text(encoding="utf-8"))

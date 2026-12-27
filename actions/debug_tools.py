@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from core.debugger import (
-    check_python_ast, collect_jerry_diagnostics, parse_traceback, trace_python_snippet,
+    check_python_ast, collect_friday_diagnostics, parse_traceback, trace_python_snippet,
 )
 
 
@@ -51,10 +51,10 @@ def debug_assistant(parameters: dict | None = None, player=None, **_kwargs) -> s
         return out
 
     if action == "diagnostics":
-        rep = collect_jerry_diagnostics()
+        rep = collect_friday_diagnostics()
         out = json.dumps(rep, indent=2, default=str)
         if player and hasattr(player, "show_content"):
-            player.show_content("JERRY SELF-DIAGNOSTICS", out)
+            player.show_content("F.R.I.D.A.Y. SELF-DIAGNOSTICS", out)
         return out
 
     return "Unknown action. Use: parse_traceback | check_ast | trace | diagnostics."
@@ -64,7 +64,7 @@ TOOL = {
     "name": "debug_assistant",
     "description": (
         "Interactive debugging and live diagnostics tool: parses Python/JS stack traces with source context, "
-        "runs static AST bug checks, step-traces Python snippets, or reports JERRY runtime diagnostics."
+        "runs static AST bug checks, step-traces Python snippets, or reports F.R.I.D.A.Y. runtime diagnostics."
     ),
     "parameters": {
         "type": "OBJECT",

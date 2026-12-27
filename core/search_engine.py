@@ -1,5 +1,5 @@
 """
-Advanced Hybrid Search Engine for JERRY.
+Advanced Hybrid Search Engine for F.R.I.D.A.Y..
 
 Combines:
 - BM25 lexical scoring

@@ -1,5 +1,5 @@
 """
-Unified Adaptive Intelligence & Reinforcement Learning facade for JERRY.
+Unified Adaptive Intelligence & Reinforcement Learning facade for F.R.I.D.A.Y..
 
 Ties together:
   - SQLite persistence (storage.database.IntelligenceDB)
@@ -44,7 +44,7 @@ _DEFAULT_LEGACY_MEMORY = Path(__file__).resolve().parent.parent / "memory" / "lo
 
 
 class AdaptiveIntelligence:
-    """Thread-safe adaptive learning engine for a local JERRY instance."""
+    """Thread-safe adaptive learning engine for a local F.R.I.D.A.Y. instance."""
 
     def __init__(
         self,

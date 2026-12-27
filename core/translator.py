@@ -1,5 +1,5 @@
 """
-Real-Time Language Translation Engine for JERRY.
+Real-Time Language Translation Engine for F.R.I.D.A.Y..
 
 Features:
 - Thread-safe LRU cache for sub-millisecond repeated translations

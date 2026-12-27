@@ -1,5 +1,5 @@
 """
-Ask-on-Demand Meeting / Audio Context Tool for JERRY (`audio_assistant`).
+Ask-on-Demand Meeting / Audio Context Tool for F.R.I.D.A.Y. (`audio_assistant`).
 
 Supports:
   - last_question: returns the last detected remote question

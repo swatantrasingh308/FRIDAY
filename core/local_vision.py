@@ -1,5 +1,5 @@
 """
-Local Computer Vision & Visual Pattern Recognition Engine for JERRY.
+Local Computer Vision & Visual Pattern Recognition Engine for F.R.I.D.A.Y..
 
 Runs 100% locally & offline using OpenCV + NumPy + Pillow (no cloud upload):
 - Face & eye detection (built-in OpenCV Haar cascades)

@@ -1,6 +1,6 @@
 """
 Additive, reversible SQLite schema extension for Windows 11 desktop skills.
-Shares `storage/jerry_intelligence.db` via IntelligenceDB so backups/exports
+Shares `storage/friday_intelligence.db` via IntelligenceDB so backups/exports
 stay unified, and provides `rollback_migration()` to cleanly drop only the
 tables added by this module without touching existing memories or learning data.
 """

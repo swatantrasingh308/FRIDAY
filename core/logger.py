@@ -1,5 +1,5 @@
 """
-Structured rotating redacted logger for JERRY (`logs/jerry.log`).
+Structured rotating redacted logger for F.R.I.D.A.Y. (`logs/friday.log`).
 
 Never logs API keys, OAuth tokens, passwords, Bearer headers, emails, or
 private meeting transcripts. Safe to import from any thread.
@@ -48,10 +48,10 @@ def _log_dir() -> Path:
 _LOGGER: logging.Logger | None = None
 
 
-def get_logger(name: str = "jerry") -> logging.Logger:
+def get_logger(name: str = "friday") -> logging.Logger:
     global _LOGGER
     if _LOGGER is None:
-        lg = logging.getLogger("jerry")
+        lg = logging.getLogger("friday")
         lg.setLevel(logging.INFO)
         lg.propagate = False
         if not lg.handlers:
@@ -59,7 +59,7 @@ def get_logger(name: str = "jerry") -> logging.Logger:
                 ld = _log_dir()
                 ld.mkdir(parents=True, exist_ok=True)
                 fh = RotatingFileHandler(
-                    str(ld / "jerry.log"),
+                    str(ld / "friday.log"),
                     maxBytes=2 * 1024 * 1024,
                     backupCount=3,
                     encoding="utf-8",
@@ -71,4 +71,4 @@ def get_logger(name: str = "jerry") -> logging.Logger:
             except Exception:
                 lg.addHandler(logging.NullHandler())
         _LOGGER = lg
-    return _LOGGER.getChild(name) if name != "jerry" else _LOGGER
+    return _LOGGER.getChild(name) if name != "friday" else _LOGGER

@@ -69,7 +69,7 @@ _SAFE_SCREENSHOT_ROOTS = (
 )
 
 def _safe_screenshot_path(requested: str | None) -> Path:
-    fallback = Path.home() / "Desktop" / "jerry_screenshot.png"
+    fallback = Path.home() / "Desktop" / "friday_screenshot.png"
     if not requested:
         return fallback
     try:
@@ -744,7 +744,7 @@ def computer_control(
             sw_res = sw.execute(f"open {q}")
             if sw_res.ok:
                 return sw_res.message
-            return f"Taskbar click failed ({res.get('reason')}). Note: Elevated (Admin) windows require running JERRY as Administrator due to Windows UIPI."
+            return f"Taskbar click failed ({res.get('reason')}). Note: Elevated (Admin) windows require running F.R.I.D.A.Y. as Administrator due to Windows UIPI."
 
         if action == "random_data":
             dt     = params.get("type", "name")

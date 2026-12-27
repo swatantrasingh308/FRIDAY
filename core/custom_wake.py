@@ -1,8 +1,8 @@
 """
-Custom Local Voice Wake-Word Engine for JERRY.
+Custom Local Voice Wake-Word Engine for F.R.I.D.A.Y..
 
 Features:
-- User-configurable wake phrases ("Hey Alfred", "Wake up Jerry", "Suno Jerry",
+- User-configurable wake phrases ("Hey Alfred", "Wake up F.R.I.D.A.Y.", "Suno F.R.I.D.A.Y.",
   Hindi phrases, optional alternatives) — ZERO hardcoded fallback aliases!
 - Assistant display name is kept strictly separate from the wake trigger.
 - Pluggable local backend architecture:
@@ -44,7 +44,7 @@ def _default_models_root() -> Path:
     if getattr(sys, "frozen", False):
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
-            return Path(local_app) / "DIMISI" / "JERRY" / "wake_models"
+            return Path(local_app) / "DIMISI" / "F.R.I.D.A.Y." / "wake_models"
         return Path(sys.executable).resolve().parent / "config" / "wake_models"
     return Path(__file__).resolve().parent.parent / "config" / "wake_models"
 
@@ -70,11 +70,11 @@ def validate_wake_phrase(phrase: str, language: str = "en-US") -> dict[str, Any]
         return {"valid": False, "normalized": norm, "error": "Phrase is too short (minimum 3 characters).", "warnings": []}
 
     words = norm.split()
-    common_single = {"hey", "hi", "hello", "ok", "yes", "no", "stop", "open", "jerry", "alfred", "computer"}
+    common_single = {"hey", "hi", "hello", "ok", "yes", "no", "stop", "open", "friday", "alfred", "computer"}
     if len(words) == 1 and words[0] in common_single:
         warnings.append(
             f"'{raw}' is a common single word and may cause false triggers. "
-            "Consider a two-word phrase such as 'Hey Alfred' or 'Suno Jerry'."
+            "Consider a two-word phrase such as 'Hey Alfred' or 'Suno F.R.I.D.A.Y.'."
         )
     has_devanagari = bool(re.search(r"[\u0900-\u097F]", raw))
     if has_devanagari and not language.lower().startswith("hi"):
@@ -90,7 +90,7 @@ def _fuzzy_window_match(
     sensitivity: float,
 ) -> tuple[bool, str, str]:
     """Optional phonetic/edit-similarity match for live Vosk speech variations
-    (e.g. 'open gerry' or 'get a jerry boy' for active phrase 'get up jerry boy').
+    (e.g. 'open gerry' or 'get a friday boy' for active phrase 'get up friday boy').
     Only matches against user-configured phrases, never hardcoded fallbacks."""
     from difflib import SequenceMatcher
 
@@ -111,7 +111,7 @@ def _fuzzy_window_match(
         for start in range(len(t_words) - n + 1):
             win = t_words[start : start + n]
             scores = [SequenceMatcher(None, tw, pw).ratio() for tw, pw in zip(win, p_words)]
-            # Exact word check + close phonetic tolerance (e.g. gerry/jerry, boy/buoy)
+            # Exact word check + close phonetic tolerance (e.g. gerry/friday, boy/buoy)
             if all(s >= word_thresh for s in scores) and (sum(scores) / n) >= avg_thresh:
                 trailing = " ".join(t_words[start + n :]).strip()
                 return True, phrase, trailing
@@ -166,7 +166,7 @@ def _candidate_model_roots() -> list[Path]:
     roots: list[Path] = [MODELS_ROOT]
     local_app = os.environ.get("LOCALAPPDATA")
     if local_app:
-        roots.append(Path(local_app) / "DIMISI" / "JERRY" / "wake_models")
+        roots.append(Path(local_app) / "DIMISI" / "F.R.I.D.A.Y." / "wake_models")
     here = Path(__file__).resolve()
     roots.append(here.parent.parent / "config" / "wake_models")
     if getattr(sys, "frozen", False):
@@ -501,7 +501,7 @@ class CustomWakeEngine:
             if self._worker_started:
                 return
             self._worker_started = True
-        threading.Thread(target=self._pcm_worker_loop, daemon=True, name="JerryWakeWorker").start()
+        threading.Thread(target=self._pcm_worker_loop, daemon=True, name="FridayWakeWorker").start()
 
     def _pcm_worker_loop(self) -> None:
         while True:

@@ -1,4 +1,4 @@
-"""Network Security & Threat Monitoring tool (`security_monitor`) for JERRY (#44, #57)."""
+"""Network Security & Threat Monitoring tool (`security_monitor`) for F.R.I.D.A.Y. (#44, #57)."""
 
 from __future__ import annotations
 

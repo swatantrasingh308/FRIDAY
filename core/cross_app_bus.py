@@ -1,7 +1,7 @@
 """
-Cross-Application Data Flow Bus for JERRY.
+Cross-Application Data Flow Bus for F.R.I.D.A.Y..
 
-Enables structured, safe data exchange between JERRY tools, system clipboard,
+Enables structured, safe data exchange between F.R.I.D.A.Y. tools, system clipboard,
 local files, VS Code, and Chrome Companion tabs without untrusted auto-execution.
 """
 
@@ -22,10 +22,10 @@ class CrossAppDataBus:
         self._lock = threading.RLock()
         self._items: deque[dict[str, Any]] = deque(maxlen=maxlen)
 
-    def publish(self, channel: str, data: Any, source_app: str = "jerry", mime: str = "text/plain") -> dict[str, Any]:
+    def publish(self, channel: str, data: Any, source_app: str = "friday", mime: str = "text/plain") -> dict[str, Any]:
         entry = {
             "channel": (channel or "default").strip(),
-            "source_app": (source_app or "jerry").strip(),
+            "source_app": (source_app or "friday").strip(),
             "mime": mime,
             "data": data,
             "ts": time.time(),

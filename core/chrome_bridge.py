@@ -1,10 +1,10 @@
 """
-Restricted Local Multi-Profile Companion Bridge between JERRY and Chrome MV3.
+Restricted Local Multi-Profile Companion Bridge between F.R.I.D.A.Y. and Chrome MV3.
 
 Security model:
   - Binds strictly to 127.0.0.1 on an ephemeral localhost port (zero LAN exposure).
   - Writes a per-user secret token + port descriptor to
-    %LOCALAPPDATA%\\DIMISI\\JERRY\\bridge_info.json (or ~/.jerry/bridge_info.json).
+    %LOCALAPPDATA%\\DIMISI\\F.R.I.D.A.Y.\\bridge_info.json (or ~/.friday/bridge_info.json).
   - Every message from the Native Messaging host must present the exact session token.
   - Supports MULTIPLE concurrent browser profiles (Work, Personal, Edge, etc.) keyed
     by `profile_id` — NEVER silently overwrites an earlier connected profile!
@@ -29,8 +29,8 @@ from typing import Any, Callable
 
 def get_bridge_info_path() -> Path:
     if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
-        return Path(os.environ["LOCALAPPDATA"]) / "DIMISI" / "JERRY" / "bridge_info.json"
-    return Path.home() / ".jerry" / "bridge_info.json"
+        return Path(os.environ["LOCALAPPDATA"]) / "DIMISI" / "F.R.I.D.A.Y." / "bridge_info.json"
+    return Path.home() / ".friday" / "bridge_info.json"
 
 
 _ALLOWED_CMDS = {
@@ -90,7 +90,7 @@ class ChromeBridgeServer:
             json.dumps({"host": "127.0.0.1", "port": self._port, "token": self._token}),
             encoding="utf-8",
         )
-        threading.Thread(target=self._accept_loop, daemon=True, name="JerryChromeBridge").start()
+        threading.Thread(target=self._accept_loop, daemon=True, name="FridayChromeBridge").start()
         return self._port
 
     def stop(self) -> None:

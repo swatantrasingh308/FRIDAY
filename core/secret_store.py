@@ -1,8 +1,8 @@
 """
-OS Credential Manager + DPAPI persistent secret storage for JERRY.
+OS Credential Manager + DPAPI persistent secret storage for F.R.I.D.A.Y..
 
 Stores secrets in BOTH Windows Credential Manager (`keyring`) and the
-user-scoped DPAPI store (`%LOCALAPPDATA%\\DIMISI\\Jerry\\secrets.dpapi.json`),
+user-scoped DPAPI store (`%LOCALAPPDATA%\\DIMISI\\F.R.I.D.A.Y.\\secrets.dpapi.json`),
 so API keys survive directory moves, pyinstaller rebuilds, and credential
 cache glitches. Never prints or logs secret values.
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from core.security import load_protected_secret, save_protected_secret
 
-SERVICE_NAME = "DIMISI.JERRY.Assistant"
+SERVICE_NAME = "DIMISI.F.R.I.D.A.Y..Assistant"
 
 
 def keyring_available() -> bool:

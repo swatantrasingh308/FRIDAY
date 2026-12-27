@@ -18,7 +18,7 @@ def cross_app_flow(parameters: dict | None = None, player=None, **_kwargs) -> st
     if action == "publish":
         if data is None:
             return "Provide 'data' to publish."
-        bus.publish(channel, data, source_app=str(params.get("source_app", "jerry")))
+        bus.publish(channel, data, source_app=str(params.get("source_app", "friday")))
         return f"Published data on channel '{channel}'."
 
     if action == "get":
@@ -64,7 +64,7 @@ def cross_app_flow(parameters: dict | None = None, player=None, **_kwargs) -> st
 TOOL = {
     "name": "cross_app_flow",
     "description": (
-        "Route structured text/JSON/snippets across JERRY tools, system clipboard, local files, "
+        "Route structured text/JSON/snippets across F.R.I.D.A.Y. tools, system clipboard, local files, "
         "and VS Code safely."
     ),
     "parameters": {

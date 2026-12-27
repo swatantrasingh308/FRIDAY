@@ -1,5 +1,5 @@
 """
-Seamless Cloud Storage Integration (#58) for JERRY.
+Seamless Cloud Storage Integration (#58) for F.R.I.D.A.Y..
 
 Supports:
   - OneDrive local sync folder auto-detection & privacy-filtered bundle sync
@@ -28,10 +28,10 @@ def detect_onedrive_backup_dir() -> Path | None:
     for env_key in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
         val = os.environ.get(env_key)
         if val and Path(val).is_dir():
-            return Path(val) / "JERRY_Sync"
+            return Path(val) / "FRIDAY_Sync"
     home_od = Path.home() / "OneDrive"
     if home_od.is_dir():
-        return home_od / "JERRY_Sync"
+        return home_od / "FRIDAY_Sync"
     return None
 
 
@@ -57,7 +57,7 @@ class CloudSyncManager:
             "memory": sanitized,
         }
         blob = compress_json(bundle)
-        out_file = dest_root / "jerry_backup.jbak"
+        out_file = dest_root / "friday_backup.jbak"
         out_file.write_bytes(blob)
 
         self.db.execute(
@@ -68,7 +68,7 @@ class CloudSyncManager:
         return {"ok": True, "path": str(out_file), "bytes": len(blob)}
 
     def inspect_bundle(self, bundle_path: Path | None = None) -> dict[str, Any]:
-        fp = Path(bundle_path) if bundle_path else (self.sync_dir / "jerry_backup.jbak")
+        fp = Path(bundle_path) if bundle_path else (self.sync_dir / "friday_backup.jbak")
         if not fp.is_file():
             return {"ok": False, "error": f"No sync bundle at {fp}"}
         data = decompress_json(fp.read_bytes())

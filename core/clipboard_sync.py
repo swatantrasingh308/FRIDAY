@@ -1,7 +1,7 @@
 """
 Cross-Platform Clipboard Synchronization (#38) & Privacy-Filtered Ring Buffer.
 
-Shares clipboard items safely between JERRY desktop and paired LAN web/phone clients
+Shares clipboard items safely between F.R.I.D.A.Y. desktop and paired LAN web/phone clients
 over the encrypted dashboard bridge while automatically stripping passwords, OTPs, and API keys.
 """
 

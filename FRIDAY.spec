@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-PyInstaller spec for JERRY Personal AI Assistant (DIMISI TECHNOLOGIES PVT LTD).
-Produces a windowed (--noconsole) onedir Windows build at dist/Jerry/Jerry.exe.
+PyInstaller spec for FRIDAY Personal AI Assistant (DIMISI TECHNOLOGIES PVT LTD).
+Produces a windowed (--noconsole) onedir Windows build at dist/FRIDAY/FRIDAY.exe.
 """
 
 import sys
@@ -30,20 +30,21 @@ except Exception:
 
 datas = [
     (str(ROOT / "assets"), "assets"),
-    (str(ROOT / "config" / "jerry.ico"), "config"),
+    (str(ROOT / "config" / "friday.ico"), "config"),
     (str(ROOT / "core" / "face_model.obj"), "core"),
     (str(ROOT / "core" / "prompt.txt"), "core"),
     (str(ROOT / "actions"), "actions"),
     (str(ROOT / "plugins"), "plugins"),
     (str(ROOT / "dashboard" / "static"), "dashboard/static"),
     (str(ROOT / "extensions"), "extensions"),
+    (str(ROOT / "friday_ui" / "dist"), "friday_ui/dist"),
 ] + vosk_datas
 
 hiddenimports = list(set(
     [
         "ui", "ui_theme", "ui_widgets", "ui_intelligence", "ui_animations",
         "ui_windows_skills", "ui_wake_settings", "ui_audio_intelligence",
-        "ui_lifecycle_win32", "core.logger", "core.secret_store",
+        "ui_lifecycle_win32", "ui_friday_web", "core.logger", "core.secret_store",
         "core.desktop_lifecycle", "core.custom_wake",
         "core.smart_switcher", "core.chrome_bridge", "core.native_host",
         "core.audio_intelligence", "pyaudiowpatch", "keyring",
@@ -96,14 +97,14 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="Jerry",
+    name="FRIDAY",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
     console=False,
     disable_windowed_traceback=False,
-    icon=str(ROOT / "config" / "jerry.ico"),
+    icon=str(ROOT / "config" / "friday.ico"),
 )
 
 coll = COLLECT(
@@ -113,7 +114,7 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="Jerry",
+    name="FRIDAY",
 )
 
 # Standalone Chrome Native Messaging Host (console stdio, zero Python required!)
@@ -133,7 +134,7 @@ nh_exe = EXE(
     nh_a.binaries,
     nh_a.datas,
     [],
-    name="JerryNativeHost",
+    name="FridayNativeHost",
     debug=False,
     console=True,
     upx=False,

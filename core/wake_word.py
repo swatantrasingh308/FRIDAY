@@ -1,5 +1,5 @@
 """
-Local wake-word detection for Jerry (uses pretrained openwakeword "Hey Jarvis" model).
+Local wake-word detection for F.R.I.D.A.Y. (uses pretrained openwakeword "Hey Jarvis" model).
 
 Design goals:
   • ZERO cost when the feature is off — openwakeword is imported ONLY inside
@@ -24,7 +24,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-# Pretrained openwakeword model name (kept as "hey_jarvis" — no pretrained "hey_jerry" exists).
+# Pretrained openwakeword model name (kept as "hey_jarvis" — no pretrained "hey_friday" exists).
 WAKE_MODEL = "hey_jarvis"
 # Score in [0,1]; above this counts as a detection. Tunable per environment.
 DEFAULT_THRESHOLD = 0.5

@@ -1,5 +1,5 @@
 """
-Dynamic Tool Parameter Learning for JERRY.
+Dynamic Tool Parameter Learning for F.R.I.D.A.Y..
 
 Learns optimal default parameter values per (tool_name, intent) from real
 execution outcomes stored in SQLite (`tool_param_stats`), using Laplace-smoothed

@@ -1,5 +1,5 @@
 """
-Multi-Model / Multimodal Input Processing Router (#56) for JERRY.
+Multi-Model / Multimodal Input Processing Router (#56) for F.R.I.D.A.Y..
 
 Fuses heterogeneous inputs (text + image/screen/webcam frames + 16 kHz audio PCM)
 into a structured unified context packet with local acoustic, emotion, accent, and

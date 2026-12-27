@@ -1,5 +1,5 @@
 """
-Collaborative Multi-Agent Coordinator for JERRY.
+Collaborative Multi-Agent Coordinator for F.R.I.D.A.Y..
 
 Coordinates specialized logical agents sharing a structured Blackboard:
   - PlannerAgent: decomposes complex goals into ordered/parallel subtasks

@@ -1,5 +1,5 @@
 """
-Modular Win32 native event helpers for JERRY:
+Modular Win32 native event helpers for F.R.I.D.A.Y.:
   - Registers WTS session notifications (detects Win+L / workstation lock)
   - Handles WM_POWERBROADCAST (detects Sleep / Suspend)
   - Registers global Ctrl+Alt+S hotkey for unmistakable "Stop All Listening"

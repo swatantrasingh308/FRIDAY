@@ -1,5 +1,5 @@
 """
-Automated Personal Briefing Generator (#35) for JERRY.
+Automated Personal Briefing Generator (#35) for F.R.I.D.A.Y..
 
 Synthesizes real workspace/local signals:
   - User identity & preferences + recent cross-session checkpoint

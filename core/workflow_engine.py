@@ -1,5 +1,5 @@
 """
-Expanded Automation Workflow Engine for JERRY.
+Expanded Automation Workflow Engine for F.R.I.D.A.Y..
 
 Supports:
 - Multi-step chained workflows (`steps: [{tool, args, if_contains, on_error}]`)

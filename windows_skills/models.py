@@ -1,5 +1,5 @@
 """
-Typed Pydantic models for JERRY's Windows 11 desktop skills system.
+Typed Pydantic models for F.R.I.D.A.Y.'s Windows 11 desktop skills system.
 All action requests are strictly validated outside the language model.
 """
 

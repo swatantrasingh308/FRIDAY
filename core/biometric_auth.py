@@ -1,5 +1,5 @@
 """
-Secure Biometric Authentication Integration (#40) for JERRY.
+Secure Biometric Authentication Integration (#40) for F.R.I.D.A.Y..
 
 Uses Windows Hello (`Windows.Security.Credentials.UI.UserConsentVerifier`) when running on
 Windows 11/10 with biometric/PIN hardware configured, producing an ephemeral HMAC-SHA256
@@ -64,7 +64,7 @@ def verify_auth_token(token: dict[str, Any], scope: str) -> bool:
     return hmac.compare_digest(str(token.get("signature", "")), expected)
 
 
-def request_biometric_verification(reason: str = "Authorize sensitive JERRY action") -> dict[str, Any]:
+def request_biometric_verification(reason: str = "Authorize sensitive F.R.I.D.A.Y. action") -> dict[str, Any]:
     """Prompt native Windows Hello consent dialog and return a signed token on verification."""
     avail = check_windows_hello_availability()
     if not avail.get("available"):

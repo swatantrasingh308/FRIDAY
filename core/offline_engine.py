@@ -1,7 +1,7 @@
 """
-Offline Capability Engine for JERRY.
+Offline Capability Engine for F.R.I.D.A.Y..
 
-Ensures JERRY stays helpful even with zero internet or exhausted cloud quota:
+Ensures F.R.I.D.A.Y. stays helpful even with zero internet or exhausted cloud quota:
 - Fast network connectivity probe with short TTL cache
 - Local LLM generation fallback via `core.llm_client` (Ollama / LM Studio / Jan)
 - Deterministic extractive text summarizer (BM25/TF sentence scoring)

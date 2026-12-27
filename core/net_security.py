@@ -1,5 +1,5 @@
 """
-Enhanced Network Security Monitoring (#44) & Real-Time Threat Detection (#57) for JERRY.
+Enhanced Network Security Monitoring (#44) & Real-Time Threat Detection (#57) for F.R.I.D.A.Y..
 
 Read-only host & content inspection:
   - Active TCP/UDP connections & listening ports via psutil
