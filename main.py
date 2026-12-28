@@ -2644,7 +2644,18 @@ class FridayLive:
         # existing preference so anyone who disabled startup speech stays opted out.
         self._startup_handled = True
         window = getattr(self.ui, "_win", None)
-        if not self._awake or (window is not None and not window.isVisible()):
+        if window is not None:
+            bg_launch = bool(getattr(window, "_is_background_launch", False))
+            fw = getattr(window, "_friday_web", None)
+            fw_open = bool(
+                fw is not None
+                and not bg_launch
+                and getattr(fw, "is_window_open", lambda: False)() is True
+            )
+            visible = bool(window.isVisible()) or fw_open
+        else:
+            visible = True
+        if not self._awake or not visible:
             return
         if not get_brief_enabled():
             return

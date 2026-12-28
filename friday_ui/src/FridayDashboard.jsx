@@ -50,7 +50,15 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
   return()=>{window.removeEventListener('friday:reply',reply);window.removeEventListener('friday:log',hostLog);window.removeEventListener('friday:state',hostState);window.removeEventListener('friday:audioLevel',hostLevel);window.removeEventListener('friday:viseme',viseme);instance.dispose();engine.current=null;};
  },[log,onReady]);
  useEffect(()=>{const update=()=>setOnline(navigator.onLine);window.addEventListener('online',update);window.addEventListener('offline',update);return()=>{window.removeEventListener('online',update);window.removeEventListener('offline',update);};},[]);
- useEffect(()=>{function key(e){if(e.key==='Escape'){stop();}else if(e.key==='F11'){/* native browser F11 still works */}}window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);},[stop]);
+ useEffect(()=>{
+  function key(e){
+   if(e.key==='Escape'){stop();}
+   else if(e.key==='F4'){e.preventDefault();if(onAction)Promise.resolve(onAction('voice')).catch(()=>{});else document.querySelector('.mic-button')?.click();}
+   else if(e.key==='F11'){e.preventDefault();try{if(document.fullscreenElement)document.exitFullscreen();else root.current?.requestFullscreen?.();}catch{}}
+  }
+  window.addEventListener('keydown',key);
+  return()=>window.removeEventListener('keydown',key);
+ },[stop,onAction]);
  useEffect(()=>()=>{abort.current?.abort();try{recognizer.current?.abort();}catch{}},[]);
  const say=useCallback((text)=>{log('F.R.I.D.A.Y.',text);engine.current?.speak(text,latest.current.settings);},[log]);
  const submit=useCallback(async(text)=>{

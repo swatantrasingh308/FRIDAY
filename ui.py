@@ -3581,6 +3581,7 @@ class MainWindow(QMainWindow):
         self._shell_stack.addWidget(_native_shell)
 
         # Embedded F.R.I.D.A.Y. WebGL2/Three.js dashboard (falls back cleanly to native HUD)
+        self._is_background_launch = False
         self._friday_web = None
         try:
             from ui_friday_web import FridayWebView
@@ -3589,6 +3590,8 @@ class MainWindow(QMainWindow):
                 on_command=self._handle_friday_command,
                 on_action=self._handle_friday_action,
                 on_feedback=self._handle_friday_feedback,
+                on_window_closed=self._on_friday_web_closed,
+                on_window_failed=self._on_friday_web_failed,
             )
             self._shell_stack.addWidget(self._friday_web)
             self._shell_stack.setCurrentWidget(self._friday_web)
@@ -3648,8 +3651,6 @@ class MainWindow(QMainWindow):
         self._ready = self._check_config()
         if not self._ready:
             self._show_setup()
-        elif self._friday_web is not None:
-            QTimer.singleShot(600, lambda: self._friday_web.launch_window(fullscreen="--fullscreen" in sys.argv))
 
         sc_mute = QShortcut(QKeySequence("F4"), self)
         sc_mute.activated.connect(self._toggle_mute)
@@ -5999,11 +6000,11 @@ class MainWindow(QMainWindow):
         self._refresh_screen_watch_btn()
 
         act_set = QAction("Settings — Launch & Voice Wake", menu)
-        act_set.triggered.connect(lambda: (self.activate_fullscreen(), self._open_launch_wake_panel()))
+        act_set.triggered.connect(lambda: (self._raise_host_for_overlay(), self._open_launch_wake_panel()))
         menu.addAction(act_set)
 
         act_audio = QAction("Audio Sources & Replies", menu)
-        act_audio.triggered.connect(lambda: (self.activate_fullscreen(), self._open_audio_sources_panel()))
+        act_audio.triggered.connect(lambda: (self._raise_host_for_overlay(), self._open_audio_sources_panel()))
         menu.addAction(act_audio)
 
         act_stop_all = QAction("Stop All Listening", menu)
@@ -6030,7 +6031,10 @@ class MainWindow(QMainWindow):
 
     def _on_tray_activated(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
-            self.activate_fullscreen()
+            if getattr(self, "_friday_web", None) is not None and self._ready:
+                self._friday_web.launch_window(fullscreen=False)
+            else:
+                self.activate_fullscreen()
 
     def _toggle_tray_wake_pause(self):
         if self._wake_engine is None:
@@ -6098,6 +6102,10 @@ class MainWindow(QMainWindow):
         self._log.append_log("SYS: Stopped all external listening and cleared temporary context.")
 
     def activate_fullscreen(self):
+        # Single-window mode: focus/reopen WebView2 HUD instead of showing the hidden host launcher
+        if getattr(self, "_friday_web", None) is not None and self._ready:
+            self._friday_web.launch_window(fullscreen=False)
+            return
         # Snapshot the user's real foreground work window BEFORE showing F.R.I.D.A.Y.!
         if self._smart_switcher is not None:
             try:
@@ -6154,12 +6162,33 @@ class MainWindow(QMainWindow):
 
     def handle_ipc_activation(self, action: str):
         if action == "settings":
-            self.activate_fullscreen()
+            self._raise_host_for_overlay()
             self._open_launch_wake_panel()
         elif action == "background":
             self.hide()
+        elif getattr(self, "_friday_web", None) is not None and self._ready:
+            self._friday_web.launch_window(fullscreen=(action == "fullscreen"))
         else:
             self.activate_fullscreen()
+
+    def _on_friday_web_closed(self) -> None:
+        keep = bool((self._launch_wake_cfg or {}).get("keep_in_tray_on_close", False))
+        if keep and not self._force_quit and self._tray is not None:
+            self.hide()
+            self._tray.showMessage(
+                self._assistant_name,
+                "Running in system tray. Double-click the tray icon to reopen, or right-click to Quit Completely.",
+                QSystemTrayIcon.MessageIcon.Information,
+                2500,
+            )
+            return
+        self.quit_completely()
+
+    def _on_friday_web_failed(self) -> None:
+        # Safety fallback: show host window so user is never left without a UI
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
 
     def _on_custom_wake_signal(self, ev):
         # Thread-safe queued Qt signal onto main thread
@@ -6702,8 +6731,9 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self._ready = True
-        if getattr(self, "_friday_web", None) is not None:
-            QTimer.singleShot(300, lambda: self._friday_web.launch_window(fullscreen="--fullscreen" in sys.argv))
+        if getattr(self, "_friday_web", None) is not None and not getattr(self, "_is_background_launch", False):
+            self.hide()
+            QTimer.singleShot(200, lambda: self._friday_web.launch_window(fullscreen="--fullscreen" in sys.argv))
         if self._overlay:
             self._overlay.hide()
             self._overlay = None
@@ -6732,14 +6762,22 @@ class FridayUI:
         if _ico.is_file():
             self._app.setWindowIcon(QIcon(str(_ico)))
         self._win = MainWindow(face_path)
+        self._win._is_background_launch = bool(background)
         self.root = _RootShim(self._app)
         if background and self._win._tray is not None:
             self._win.hide()
+        elif getattr(self._win, "_friday_web", None) is not None and self._win._ready and not open_settings:
+            # Single-window mode: keep the PyQt6 host window hidden in tray and open only WebView2 HUD
+            self._win.hide()
+            self._win._friday_web.launch_window(fullscreen=bool(fullscreen))
         elif fullscreen:
             self._win.activate_fullscreen()
         else:
             self._win.show()
         if open_settings:
+            self._win.showNormal()
+            self._win.raise_()
+            self._win.activateWindow()
             QTimer.singleShot(250, self._win._open_launch_wake_panel)
 
     @property

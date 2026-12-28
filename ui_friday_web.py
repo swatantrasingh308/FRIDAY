@@ -29,6 +29,8 @@ from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
 
+WINDOW_TITLE = "F.R.I.D.A.Y. — DIMISI TECHNOLOGIES PVT LTD"
+
 
 def find_friday_dist_dir() -> Optional[Path]:
     """Locate the built friday_ui/dist directory in source or frozen builds."""
@@ -48,12 +50,87 @@ def find_friday_dist_dir() -> Optional[Path]:
     return None
 
 
+def find_friday_icon() -> Optional[Path]:
+    """Locate config/friday.ico in source or frozen builds."""
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(Path(meipass) / "config" / "friday.ico")
+        candidates.append(exe_dir / "config" / "friday.ico")
+        candidates.append(exe_dir / "_internal" / "config" / "friday.ico")
+    here = Path(__file__).resolve().parent
+    candidates.append(here / "config" / "friday.ico")
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+def _apply_win32_icon(title: str, ico_path: Path) -> None:
+    """Set WM_SETICON on the WebView2 top-level window so taskbar/titlebar use friday.ico."""
+    if os.name != "nt" or not ico_path.is_file():
+        return
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x0010
+        LR_DEFAULTSIZE = 0x0040
+        WM_SETICON = 0x0080
+        ICON_SMALL = 0
+        ICON_BIG = 1
+        h_small = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+        h_big = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 32, 32, LR_LOADFROMFILE | LR_DEFAULTSIZE)
+        for _ in range(25):
+            hwnd = user32.FindWindowW(None, title)
+            if hwnd:
+                if h_small:
+                    user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, h_small)
+                if h_big:
+                    user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, h_big)
+                return
+            time.sleep(0.15)
+    except Exception:
+        pass
+
+
+def focus_webview_window(title: str = WINDOW_TITLE) -> bool:
+    """Bring the existing WebView2 HUD window to the foreground on Windows."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        hwnd = user32.FindWindowW(None, title)
+        if not hwnd:
+            return False
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        else:
+            user32.ShowWindow(hwnd, 5)  # SW_SHOW
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
+
+
 def run_webview_window(url: str, fullscreen: bool = False) -> int:
     """Entry point for the native WebView2 child window (no web browser)."""
     import webview
 
-    window = webview.create_window(
-        title="F.R.I.D.A.Y. — DIMISI TECHNOLOGIES PVT LTD",
+    ico = find_friday_icon()
+    if ico is not None:
+        threading.Thread(
+            target=_apply_win32_icon,
+            args=(WINDOW_TITLE, ico),
+            name="friday-win32-icon",
+            daemon=True,
+        ).start()
+
+    webview.create_window(
+        title=WINDOW_TITLE,
         url=url,
         width=1586,
         height=992,
@@ -64,11 +141,19 @@ def run_webview_window(url: str, fullscreen: bool = False) -> int:
     )
     storage_dir = Path(os.environ.get("LOCALAPPDATA", ".")) / "DIMISI" / "FRIDAY" / "webview2_data"
     storage_dir.mkdir(parents=True, exist_ok=True)
-    webview.start(
-        gui="edgechromium",
-        private_mode=False,
-        storage_path=str(storage_dir),
-    )
+    kwargs: dict = {
+        "gui": "edgechromium",
+        "private_mode": False,
+        "storage_path": str(storage_dir),
+    }
+    if ico is not None:
+        kwargs["icon"] = str(ico)
+    try:
+        webview.start(**kwargs)
+    except TypeError:
+        # Older pywebview versions may not accept icon= on start()
+        kwargs.pop("icon", None)
+        webview.start(**kwargs)
     return 0
 
 
@@ -313,14 +398,20 @@ class FridayWebView(QWidget):
         on_command: Optional[Callable[[str, list[str]], None]] = None,
         on_action: Optional[Callable[[str], None]] = None,
         on_feedback: Optional[Callable[[str, dict], None]] = None,
+        on_window_closed: Optional[Callable[[], None]] = None,
+        on_window_failed: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(parent)
         self._on_command = on_command
         self._on_action = on_action
         self._on_feedback = on_feedback
+        self._on_window_closed = on_window_closed
+        self._on_window_failed = on_window_failed
         self._last_level_ts = 0.0
         self._hub = _EventHub()
         self._ui_proc: Optional[subprocess.Popen] = None
+        self._launch_ts = 0.0
+        self._shutting_down = False
 
         dist_dir = find_friday_dist_dir()
         if dist_dir is None:
@@ -338,7 +429,7 @@ class FridayWebView(QWidget):
             on_feedback=lambda t, e: self._fb_sig.emit(t, e),
         )
 
-        # Clean status/re-open panel inside the PyQt6 host window
+        # Fallback status/re-open panel inside the hidden PyQt6 host shell
         self.setStyleSheet("background: #070d14; color: #edf7fb;")
         lay = QVBoxLayout(self)
         lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -373,10 +464,18 @@ class FridayWebView(QWidget):
         btn.clicked.connect(lambda: self.launch_window(fullscreen=False))
         lay.addWidget(btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        # Launch is triggered by MainWindow once API key setup is complete (or manually via button).
+        # Monitor the child WebView2 window so closing it cleanly quits or notifies tray
+        self._proc_tmr = QTimer(self)
+        self._proc_tmr.setInterval(500)
+        self._proc_tmr.timeout.connect(self._poll_ui_proc)
+        self._proc_tmr.start()
+
+    def is_window_open(self) -> bool:
+        return self._ui_proc is not None and self._ui_proc.poll() is None
 
     def launch_window(self, fullscreen: bool = False) -> None:
-        if self._ui_proc is not None and self._ui_proc.poll() is None:
+        if self.is_window_open():
+            focus_webview_window()
             return
         if getattr(sys, "frozen", False):
             cmd = [sys.executable, "--friday-webview", self._server.url]
@@ -386,9 +485,28 @@ class FridayWebView(QWidget):
         if fullscreen:
             cmd.append("--fullscreen")
         try:
+            self._launch_ts = time.monotonic()
             self._ui_proc = subprocess.Popen(cmd)
         except Exception as e:
             print(f"[FRIDAY UI] Could not launch native WebView2 window: {e}")
+            if self._on_window_failed is not None:
+                self._on_window_failed()
+
+    def _poll_ui_proc(self) -> None:
+        proc = self._ui_proc
+        if proc is None or self._shutting_down:
+            return
+        rc = proc.poll()
+        if rc is None:
+            return
+        self._ui_proc = None
+        elapsed = time.monotonic() - self._launch_ts
+        if rc != 0 and elapsed < 4.0:
+            print(f"[FRIDAY UI] Native WebView2 window exited early (code {rc}); showing fallback host.")
+            if self._on_window_failed is not None:
+                self._on_window_failed()
+        elif self._on_window_closed is not None:
+            self._on_window_closed()
 
     def _dispatch_command(self, text: str, files: object) -> None:
         if self._on_command is not None:
@@ -456,11 +574,17 @@ class FridayWebView(QWidget):
             pass
 
     def shutdown(self) -> None:
+        self._shutting_down = True
+        try:
+            self._proc_tmr.stop()
+        except Exception:
+            pass
         if self._ui_proc is not None and self._ui_proc.poll() is None:
             try:
                 self._ui_proc.terminate()
             except Exception:
                 pass
+            self._ui_proc = None
         if self._server is not None:
             self._server.close()
 
