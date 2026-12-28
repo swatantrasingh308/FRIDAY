@@ -109,13 +109,18 @@ export default function HostBridgeApp() {
           try { es?.close(); } catch {}
           es = null;
           if (!closed) {
-            setHostConnected(false);
+            // Keep hostConnected=true once the native host has been verified so transient
+            // SSE reconnects never drop buttons back to LOCAL UI DEMO / browser SpeechRecognition.
             reconnectTimer = setTimeout(connect, retryMs);
-            retryMs = Math.min(8000, Math.round(retryMs * 1.5));
+            retryMs = Math.min(5000, Math.round(retryMs * 1.5));
           }
         };
       } catch {
-        // Standalone static preview or temporary restart — retry quietly if we were connected
+        // Standalone static preview or temporary restart — retry quietly if previously connected
+        if (!closed) {
+          reconnectTimer = setTimeout(connect, retryMs);
+          retryMs = Math.min(5000, Math.round(retryMs * 1.5));
+        }
       }
     }
 

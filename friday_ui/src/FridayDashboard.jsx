@@ -74,6 +74,13 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
   finally{if(abort.current===controller){abort.current=null;setBusy(false);}}
  },[log,say,stopMic]);
  const toggleMic=useCallback(()=>{
+  // When connected to the native host, Python owns the microphone (sounddevice).
+  // Route the MIC button to Python's mute/mic toggle so WebView2 never opens a
+  // second competing SpeechRecognition stream or asks for mic permissions.
+  if(onAction){
+   Promise.resolve(onAction('voice')).catch(e=>log('SYS','Mic toggle failed: '+e.message));
+   return;
+  }
   if(recognizer.current){stopMic();return;}
   const R=window.SpeechRecognition||window.webkitSpeechRecognition;
   if(!R){log('SYS','Speech recognition is not supported in this browser. Use command input or connect your native microphone service.');return;}
@@ -84,7 +91,7 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
   r.onerror=e=>{log('SYS','Microphone: '+e.error);setMic(false);recognizer.current=null;};
   r.onend=()=>{if(recognizer.current===r)recognizer.current=null;setMic(false);};
   recognizer.current=r;try{r.start();}catch(e){recognizer.current=null;setMic(false);log('SYS',e.message);}
- },[stopMic,submit,log]);
+ },[onAction,stopMic,submit,log]);
  const action=async(key)=>{
   if(key==='hud'){setSettings(s=>({...s,hud:!s.hud}));return;}
   if(onAction){try{if(await onAction(key))return;}catch(e){log('SYS',e.message);}}

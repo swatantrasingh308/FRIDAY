@@ -208,6 +208,7 @@ class _FridayHTTPServer:
                     self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Cache-Control", "no-cache")
                     self.send_header("Connection", "keep-alive")
+                    self.send_header("X-Accel-Buffering", "no")
                     self.end_headers()
                     q = bridge_ref._hub.subscribe()
                     try:
@@ -215,7 +216,7 @@ class _FridayHTTPServer:
                         self.wfile.flush()
                         while True:
                             try:
-                                msg = q.get(timeout=15.0)
+                                msg = q.get(timeout=10.0)
                                 self.wfile.write(msg.encode("utf-8"))
                                 self.wfile.flush()
                             except queue.Empty:
