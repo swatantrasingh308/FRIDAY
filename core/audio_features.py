@@ -29,19 +29,39 @@ _TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
 _DEVA_RE = re.compile(r"[\u0900-\u097F]")
 
 _FRUSTRATED_WORDS = re.compile(
-    r"\b(?:not working|broken|useless|again|stuck|annoying|hate|stupid|worst|fail|failed|bakwas|kharab)\b",
+    r"\b(?:not working|broken|useless|again|stuck|annoying|hate|stupid|worst|fail|failed|bakwas|kharab|gussa|pareshan)\b|गुस्सा|परेशान|खराब",
     re.I,
 )
 _URGENT_WORDS = re.compile(
-    r"\b(?:urgent|asap|quickly|hurry|immediately|emergency|now|fast|jaldi|abhi)\b",
+    r"\b(?:urgent|asap|quickly|hurry|immediately|emergency|now|fast|jaldi|abhi|turant)\b|जल्दी|तुरंत",
     re.I,
 )
 _EXCITED_WORDS = re.compile(
-    r"\b(?:awesome|amazing|great|perfect|nice|love|super|fantastic|shabash|badiya|semma)\b",
+    r"\b(?:awesome|amazing|great|perfect|nice|love|super|fantastic|shabash|badiya|badhiya|khush|badhai|mazaa?|semma)\b|खुश|बधाई|शाबाश|बढ़िया",
     re.I,
 )
 _HESITANT_WORDS = re.compile(
-    r"\b(?:maybe|perhaps|not sure|idk|i guess|um+|uh+|hmm|confused|wait)\b",
+    r"\b(?:maybe|perhaps|not sure|idk|i guess|um+|uh+|hmm|confused|wait|uljhan|shayad)\b|उलझन|शायद",
+    re.I,
+)
+_SAD_WORDS = re.compile(
+    r"\b(?:sad|lonely|upset|hurt|depressed|cry|crying|heartbroken|mood\s+off|dukhi|udaas|udas|akela|rona)\b|दुखी|उदास|अकेला|रोना",
+    re.I,
+)
+_TIRED_WORDS = re.compile(
+    r"\b(?:tired|exhausted|sleepy|drained|headache|sick|fever|thak\s+gaya|thak\s+gayi|thakan|neend|bukhar|bimar)\b|थक|थकान|नींद|बुखार|बीमार",
+    re.I,
+)
+_ANXIOUS_WORDS = re.compile(
+    r"\b(?:worried|anxious|nervous|scared|panic|overthinking|tension|ghabra|chinta|darr|dar\s+lag)\b|डर\s*लग|घबरा|चिंता|टेंशन",
+    re.I,
+)
+_WARM_WORDS = re.compile(
+    r"\b(?:thank\s+you|thanks|appreciate|grateful|sweet|shukriya|dhanyavad|pyaari|acchi\s+lagti)\b|शुक्रिया|धन्यवाद|प्यारी",
+    re.I,
+)
+_PLAYFUL_WORDS = re.compile(
+    r"\b(?:joke|funny|bored|roast|tease|masti|mazak|chutkula)\b|मज़ाक|मजाक|बोर|चुटकुला",
     re.I,
 )
 
@@ -129,6 +149,11 @@ def detect_voice_emotion(
         "frustrated": 0.10,
         "stressed": 0.10,
         "hesitant": 0.10,
+        "sad_down": 0.08,
+        "tired_drained": 0.08,
+        "anxious_worried": 0.08,
+        "grateful_warm": 0.08,
+        "playful": 0.08,
     }
 
     # Lexical evidence
@@ -142,6 +167,17 @@ def detect_voice_emotion(
         scores["happy_excited"] += 0.48
     if _HESITANT_WORDS.search(raw) or "..." in raw:
         scores["hesitant"] += 0.45
+    if _SAD_WORDS.search(raw):
+        scores["sad_down"] += 0.62
+    if _TIRED_WORDS.search(raw):
+        scores["tired_drained"] += 0.60
+    if _ANXIOUS_WORDS.search(raw):
+        scores["anxious_worried"] += 0.58
+        scores["stressed"] += 0.18
+    if _WARM_WORDS.search(raw):
+        scores["grateful_warm"] += 0.56
+    if _PLAYFUL_WORDS.search(raw):
+        scores["playful"] += 0.56
 
     # Acoustic evidence (only when real speech energy is present)
     if feats["rms"] >= 0.015:
@@ -163,7 +199,12 @@ def detect_voice_emotion(
 
     tone_advice = {
         "calm": "balanced",
-        "happy_excited": "warm",
+        "happy_excited": "warm_celebratory",
+        "grateful_warm": "warm_affectionate",
+        "playful": "playful_light",
+        "sad_down": "gentle_comforting",
+        "tired_drained": "soft_caring",
+        "anxious_worried": "reassuring_steady",
         "urgent": "direct",
         "frustrated": "empathetic_concise",
         "stressed": "calm_structured",

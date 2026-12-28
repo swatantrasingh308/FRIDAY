@@ -12,9 +12,21 @@ import FridayDashboard from './FridayDashboard.jsx';
 export default function HostBridgeApp() {
   const apiRef = useRef(null);
   const [hostConnected, setHostConnected] = useState(false);
+  const [knowledgeDocs, setKnowledgeDocs] = useState([]);
+  const [hostMicMode, setHostMicMode] = useState('active');
+  const [briefing, setBriefing] = useState({ active: false, count: 0 });
 
   const clearVisemes = useCallback(() => {
     apiRef.current?.clearVisemes?.();
+  }, []);
+
+  const refreshKnowledge = useCallback(async () => {
+    try {
+      const res = await fetch('/api/knowledge', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data?.docs)) setKnowledgeDocs(data.docs);
+    } catch {}
   }, []);
 
   useEffect(() => {
@@ -43,7 +55,12 @@ export default function HostBridgeApp() {
         const data = await probeClock();
         if (!data?.host || closed) return;
         setHostConnected(true);
+        if (data.mic_mode) setHostMicMode(String(data.mic_mode));
+        if (typeof data.briefing_active === 'boolean') {
+          setBriefing({ active: data.briefing_active, count: Number(data.briefing_count) || 0 });
+        }
         retryMs = 800;
+        refreshKnowledge().catch(() => {});
 
         // Refresh Python↔WebView2 clock offset periodically without impacting SSE.
         if (!probeTimer) {
@@ -68,6 +85,16 @@ export default function HostBridgeApp() {
               if (Number.isFinite(msg.server_time)) {
                 apiRef.current?.updateClockOneWay?.(msg.server_time, performance.now());
               }
+              if (msg.mic_mode) setHostMicMode(String(msg.mic_mode));
+              if (typeof msg.briefing_active === 'boolean') {
+                setBriefing({ active: msg.briefing_active, count: Number(msg.briefing_count) || 0 });
+              }
+            } else if (msg.type === 'micMode') {
+              if (msg.mode) setHostMicMode(String(msg.mode));
+            } else if (msg.type === 'briefingStatus') {
+              setBriefing({ active: Boolean(msg.active), count: Number(msg.count) || 0 });
+            } else if (msg.type === 'emotion') {
+              window.dispatchEvent(new CustomEvent('friday:emotion', { detail: msg }));
             } else if (msg.type === 'log') {
               window.dispatchEvent(new CustomEvent('friday:log', { detail: { role: msg.role || 'SYS', text: msg.text || '' } }));
             } else if (msg.type === 'state') {
@@ -80,6 +107,9 @@ export default function HostBridgeApp() {
               window.dispatchEvent(new CustomEvent('friday:state', { detail: { state: st } }));
             } else if (msg.type === 'audioLevel') {
               window.dispatchEvent(new CustomEvent('friday:audioLevel', { detail: { level: msg.level ?? 0 } }));
+            } else if (msg.type === 'fileStatus') {
+              window.dispatchEvent(new CustomEvent('friday:fileStatus', { detail: msg }));
+              if (msg.status === 'learned') refreshKnowledge().catch(() => {});
             } else if (msg.type === 'viseme') {
               if (msg.end) {
                 clearVisemes();
@@ -137,31 +167,61 @@ export default function HostBridgeApp() {
     window.fridayApi = api;
   }, []);
 
-  const uploadFile = async (file, signal) => {
+  const uploadFile = useCallback(async (file, { signal, notify = true } = {}) => {
     const buf = await file.arrayBuffer();
-    const res = await fetch('/api/upload?name=' + encodeURIComponent(file.name || 'attachment.bin'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: buf,
-      signal,
-    });
+    const res = await fetch(
+      `/api/upload?name=${encodeURIComponent(file.name || 'attachment.bin')}&notify=${notify ? '1' : '0'}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: buf,
+        signal,
+      }
+    );
     if (!res.ok) throw new Error(`Upload failed (${res.status})`);
     const data = await res.json();
-    return data?.path || '';
-  };
+    if (data?.status === 'learned') refreshKnowledge().catch(() => {});
+    return data;
+  }, [refreshKnowledge]);
 
-  const handleCommand = useCallback(async (text, { files, signal } = {}) => {
+  const handleFileAttach = useCallback(async (file) => {
+    return await uploadFile(file, { notify: true });
+  }, [uploadFile]);
+
+  const handleFileRemove = useCallback((path) => {
+    fetch('/api/files/remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: String(path || '') }),
+    }).catch(() => {});
+  }, []);
+
+  const handleForgetDoc = useCallback(async (docId) => {
+    try {
+      const res = await fetch('/api/knowledge/remove', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ doc_id: String(docId || '') }),
+      });
+      if (res.ok) refreshKnowledge().catch(() => {});
+    } catch {}
+  }, [refreshKnowledge]);
+
+  const handleCommand = useCallback(async (text, { files, uploadedPaths, signal } = {}) => {
     if (signal?.aborted) return undefined;
     try {
-      const savedPaths = [];
-      for (const f of files || []) {
-        if (f && typeof f.arrayBuffer === 'function') {
-          try {
-            const p = await uploadFile(f, signal);
-            if (p) savedPaths.push(p);
-          } catch (uploadErr) {
-            if (signal?.aborted) return undefined;
-            window.dispatchEvent(new CustomEvent('friday:log', { detail: { role: 'SYS', text: `Attachment '${f.name}' failed: ${uploadErr.message}` } }));
+      // Reuse paths already uploaded immediately on attach; upload only any not yet sent.
+      const savedPaths = Array.isArray(uploadedPaths) ? [...uploadedPaths] : [];
+      if (savedPaths.length === 0) {
+        for (const f of files || []) {
+          if (f && typeof f.arrayBuffer === 'function') {
+            try {
+              const data = await uploadFile(f, { signal, notify: false });
+              if (data?.path) savedPaths.push(data.path);
+            } catch (uploadErr) {
+              if (signal?.aborted) return undefined;
+              window.dispatchEvent(new CustomEvent('friday:log', { detail: { role: 'SYS', text: `Attachment '${f.name}' failed: ${uploadErr.message}` } }));
+            }
           }
         }
       }
@@ -180,7 +240,7 @@ export default function HostBridgeApp() {
       if (signal?.aborted) return undefined;
       return { text: 'Host bridge error: ' + e.message };
     }
-  }, []);
+  }, [uploadFile]);
 
   const handleAction = useCallback(async (key) => {
     if (key === 'fullscreen') {
@@ -221,12 +281,28 @@ export default function HostBridgeApp() {
     }).catch(() => {});
   }, [clearVisemes]);
 
+  const handleBriefingToggle = useCallback(() => {
+    handleAction('briefing_toggle');
+  }, [handleAction]);
+
+  const handleBriefingRead = useCallback(() => {
+    handleAction('briefing_read');
+  }, [handleAction]);
+
   return (
     <FridayDashboard
       onCommand={hostConnected ? handleCommand : undefined}
       onAction={hostConnected ? handleAction : undefined}
       onFeedback={hostConnected ? handleFeedback : undefined}
       onStop={hostConnected ? handleStop : undefined}
+      onFileAttach={hostConnected ? handleFileAttach : undefined}
+      onFileRemove={hostConnected ? handleFileRemove : undefined}
+      knowledgeDocs={knowledgeDocs}
+      onForgetDoc={hostConnected ? handleForgetDoc : undefined}
+      hostMicMode={hostConnected ? hostMicMode : undefined}
+      briefing={briefing}
+      onBriefingToggle={hostConnected ? handleBriefingToggle : undefined}
+      onBriefingRead={hostConnected ? handleBriefingRead : undefined}
       onReady={handleReady}
     />
   );

@@ -415,10 +415,12 @@ class DedicatedAudioWriter:
         *,
         input_rate: int = 24000,
         output_rate: int = 24000,
-        write_frames: int = 480,          # 20 ms at 24 kHz
-        prime_ms: float = 120.0,          # jitter reserve before starting a turn
-        prime_timeout_ms: float = 350.0,  # bounded wait so stalled streams never hang
-        rebuffer_ms: float = 100.0,       # brief refill after mid-speech drain
+        write_frames: int = 960,          # 40 ms at 24 kHz (halves GIL/driver contention vs 20 ms)
+        prime_ms: float = 200.0,          # jitter reserve before starting a turn
+        prime_timeout_ms: float = 450.0,  # bounded wait so stalled streams never hang
+        rebuffer_ms: float = 140.0,       # refill target after sustained mid-speech stall
+        adaptive_prime: bool = True,      # auto-tune prime cushion from rolling p95 arrival jitter
+        starve_hysteresis_ms: float = 60.0,  # tolerate brief packet jitter without hard pause-reset
         max_buffer_seconds: float = MAX_BUFFER_SECONDS,
         on_played_batch: Optional[Callable[[bytes, float, int, int], None]] = None,
         on_speaking_change: Optional[Callable[[bool], None]] = None,
@@ -439,6 +441,11 @@ class DedicatedAudioWriter:
         self.prime_ms = max(0.0, float(prime_ms))
         self.prime_timeout_ms = max(20.0, float(prime_timeout_ms))
         self.rebuffer_ms = max(0.0, float(rebuffer_ms))
+        self.adaptive_prime = bool(adaptive_prime)
+        self.starve_hysteresis_ms = max(0.0, float(starve_hysteresis_ms))
+        self._effective_prime_ms = self.prime_ms
+        self._recent_p95_arr_ms: deque[float] = deque(maxlen=6)
+        self._starve_since: Optional[float] = None
         self._on_played_batch = on_played_batch
         self._on_speaking_change = on_speaking_change
         self._on_turn_summary = on_turn_summary
@@ -554,6 +561,15 @@ class DedicatedAudioWriter:
         self._metrics = None
         if m is not None and (m.chunks_received > 0 or m.writes_count > 0):
             self._history.append(m.summary_dict())
+            # Adapt jitter buffer cleanly for next turn based on observed packet arrival jitter
+            if self.adaptive_prime and self.prime_ms > 0.0 and m.inter_arrival_ms:
+                p95_arr = _pct(m.inter_arrival_ms, 0.95)
+                self._recent_p95_arr_ms.append(p95_arr)
+                worst_recent = max(self._recent_p95_arr_ms)
+                target = max(self.prime_ms, min(320.0, worst_recent * 1.25))
+                if m.rebuffer_count > 0:
+                    target = min(340.0, target + 40.0)
+                self._effective_prime_ms = round(target, 1)
             if self._on_turn_summary:
                 try:
                     self._on_turn_summary(m)
@@ -669,6 +685,7 @@ class DedicatedAudioWriter:
             self._pending_fade = True
             self._primed = False
             self._prime_wait_since = None
+            self._starve_since = None
             self._play_cursor = 0.0
             if self._resampler is not None:
                 self._resampler.reset()
@@ -684,10 +701,10 @@ class DedicatedAudioWriter:
     def _run(self) -> None:
         chunk_bytes_in = (self.write_frames * self.input_rate // self.output_rate) * SAMPLE_WIDTH
         chunk_bytes_in = max(SAMPLE_WIDTH * 64, chunk_bytes_in & ~1)
-        prime_bytes = int(self.input_rate * SAMPLE_WIDTH * (self.prime_ms / 1000.0)) & ~1
         rebuffer_bytes = int(self.input_rate * SAMPLE_WIDTH * (self.rebuffer_ms / 1000.0)) & ~1
 
         while not self._stop.is_set():
+            prime_bytes = int(self.input_rate * SAMPLE_WIDTH * (self._effective_prime_ms / 1000.0)) & ~1
             wait_t0 = time.monotonic()
             with self._wake:
                 if self._buf.buffered_bytes == 0:
@@ -698,12 +715,13 @@ class DedicatedAudioWriter:
                         self._finish_metrics()
                         self._primed = False
                         self._prime_wait_since = None
+                        self._starve_since = None
                         self._buf.clear()
                         self._set_speaking(False)
                     self._wake.wait(timeout=0.05)
                     continue
 
-                # Priming / jitter cushion gate before starting a turn
+                # Priming / adaptive jitter cushion gate before starting a turn
                 if not self._primed:
                     avail = self._buf.buffered_bytes
                     waited_ms = (
@@ -717,6 +735,7 @@ class DedicatedAudioWriter:
                         or waited_ms >= self.prime_timeout_ms
                     ):
                         self._primed = True
+                        self._starve_since = None
                     else:
                         remain = max(0.005, (self.prime_timeout_ms - waited_ms) / 1000.0)
                         self._wake.wait(timeout=min(0.02, remain))
@@ -725,14 +744,21 @@ class DedicatedAudioWriter:
                 flush = self._buf.turn_ended
                 raw_in = self._buf.pop(chunk_bytes_in, flush_partial=flush)
                 if not raw_in:
-                    # Mid-speech starvation detected
+                    # Hysteresis: tolerate short packet jitter (< starve_hysteresis_ms) without
+                    # slamming back into a full hard rebuffer pause/click mid-sentence.
                     if self._speaking and not self._buf.turn_ended and rebuffer_bytes > 0:
-                        self._primed = False
-                        self._prime_wait_since = time.monotonic()
-                        if self._metrics is not None:
-                            self._metrics.rebuffer_count += 1
+                        now_m = time.monotonic()
+                        if self._starve_since is None:
+                            self._starve_since = now_m
+                        elif (now_m - self._starve_since) * 1000.0 >= self.starve_hysteresis_ms:
+                            self._primed = False
+                            self._prime_wait_since = now_m
+                            self._starve_since = None
+                            if self._metrics is not None:
+                                self._metrics.rebuffer_count += 1
                     self._wake.wait(timeout=0.015)
                     continue
+                self._starve_since = None
 
                 tid = self._turn_id
                 buf_ms = self._buf.buffered_ms

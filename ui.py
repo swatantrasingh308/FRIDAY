@@ -3479,8 +3479,11 @@ class MainWindow(QMainWindow):
         self.on_custom_wake_triggered = None  # callable: () -> None — unsleeps backend on voice wake
         self.on_continuous_screen_toggle = None  # callable: (enable: bool) -> bool
         self._muted            = False
+        self._mic_mode         = "active"  # 'active' | 'standby' (wake-only) | 'muted' (hard off)
         self._current_file: str | None = None
         self._files: list[str] = []
+        self._web_files_lock = threading.Lock()
+        self._web_files: list[str] = []
         self._remote_overlay: RemoteKeyOverlay | None = None
         self._customize_overlay: CustomizeOverlay | None = None
 
@@ -3590,6 +3593,11 @@ class MainWindow(QMainWindow):
                 on_command=self._handle_friday_command,
                 on_action=self._handle_friday_action,
                 on_feedback=self._handle_friday_feedback,
+                on_file_uploaded=self._handle_friday_file_uploaded,
+                on_file_removed=self._handle_friday_file_removed,
+                on_knowledge_list=self._list_friday_knowledge,
+                on_knowledge_remove=self._remove_friday_knowledge,
+                get_status=self._get_friday_web_status,
                 on_window_closed=self._on_friday_web_closed,
                 on_window_failed=self._on_friday_web_failed,
             )
@@ -6232,12 +6240,14 @@ class MainWindow(QMainWindow):
         return (False, 0)
 
     def _handle_custom_wake(self, ev):
-        if self._muted:
-            print(f"[CustomWake] Ignored while muted: phrase={ev.phrase!r}")
+        if self._muted or getattr(self, "_mic_mode", "active") == "muted":
+            print(f"[CustomWake] Ignored while hard-muted: phrase={ev.phrase!r}")
             return
         was_hidden = not self.isVisible()
         self._woke_from_background = was_hidden
         print(f"[CustomWake] Triggered phrase={ev.phrase!r} cmd={ev.command!r} was_hidden={was_hidden}")
+        if getattr(self, "_mic_mode", "active") == "standby":
+            self._set_mic_mode("active", log=False)
         # Snapshot foreground work window BEFORE showing F.R.I.D.A.Y.
         if self._smart_switcher is not None:
             try:
@@ -6335,16 +6345,131 @@ class MainWindow(QMainWindow):
             self._tray.hide()
         super().closeEvent(event)
 
+    def _handle_friday_file_uploaded(self, path: str, original_name: str, notify: bool = True) -> dict:
+        p = Path(str(path))
+        if not p.is_file():
+            return {"ok": False, "status": "error", "error": "Uploaded file missing."}
+        with self._web_files_lock:
+            sp = str(p)
+            if sp not in self._web_files:
+                self._web_files.append(sp)
+            del self._web_files[:-10]
+        self._current_file = str(p)
+
+        intel = None
+        try:
+            from intelligence.engine import get_intelligence
+            intel = get_intelligence()
+        except Exception:
+            intel = None
+
+        try:
+            from core.knowledge_store import get_knowledge_store
+            ingest = get_knowledge_store().ingest_file(p, original_name=original_name, intel=intel)
+        except Exception as exc:
+            ingest = {
+                "ok": False,
+                "status": "error",
+                "name": original_name,
+                "path": str(p),
+                "error": f"Read/index error: {exc}",
+            }
+
+        status = ingest.get("status", "attached")
+        size_str = _fmt_size(p.stat().st_size)
+        if status == "learned":
+            log_msg = (
+                f"SYS: Learned '{original_name}' ({size_str}, {ingest.get('chunks', 0)} chunks, "
+                f"{ingest.get('chars', 0):,} chars) — saved to knowledge memory. Ask me anything about it."
+            )
+        elif status == "attached":
+            extra = ingest.get("summary") or "ready for inspection"
+            log_msg = f"SYS: Attached '{original_name}' ({size_str}) — {extra}"
+        else:
+            log_msg = f"SYS: Could not read '{original_name}' — {ingest.get('error', 'unknown error')}"
+
+        if self._friday_web is not None:
+            self._friday_web.push_log(log_msg)
+            self._friday_web.push_file_status({
+                "path": str(p),
+                "name": original_name,
+                "status": status,
+                "doc_id": ingest.get("doc_id", ""),
+                "chunks": ingest.get("chunks", 0),
+                "chars": ingest.get("chars", 0),
+                "kind": ingest.get("kind", ""),
+                "summary": ingest.get("summary", ""),
+                "error": ingest.get("error", ""),
+            })
+
+        if notify and self.on_text_command:
+            if status == "learned":
+                excerpt = str(ingest.get("excerpt") or ingest.get("summary") or "")[:1800]
+                msg = (
+                    f"[FILE_UPLOADED] name={original_name} | type={ingest.get('kind', 'doc')} | "
+                    f"size={size_str} | chunks={ingest.get('chunks', 0)} | chars={ingest.get('chars', 0)}\n"
+                    f"Status: Read and saved into persistent knowledge memory (you can recall it anytime).\n"
+                    f"Preview content:\n{excerpt}\n\n"
+                    f"Briefly tell the user in their language that you have read and saved '{original_name}' "
+                    f"into your knowledge memory, give a 1-sentence factual gist from the preview, and invite questions."
+                )
+            elif status == "attached" and ingest.get("kind") == "image":
+                msg = (
+                    f"[FILE_UPLOADED] name={original_name} | type=image | size={size_str}\n"
+                    f"Briefly confirm you can see the uploaded image '{original_name}' and give a 1-sentence observation."
+                )
+            elif status == "error":
+                msg = (
+                    f"[FILE_UPLOADED] name={original_name} | size={size_str} | "
+                    f"error={ingest.get('error', 'unreadable')}\n"
+                    f"Briefly inform the user that '{original_name}' was uploaded but could not be read as text, and state the reason."
+                )
+            else:
+                msg = (
+                    f"[FILE_UPLOADED] name={original_name} | type={ingest.get('kind', 'file')} | "
+                    f"size={size_str} | note={ingest.get('summary', '')}\n"
+                    f"Briefly confirm '{original_name}' is attached and ready."
+                )
+            threading.Thread(target=self.on_text_command, args=(msg,), daemon=True).start()
+        return ingest
+
+    def _handle_friday_file_removed(self, path: str) -> None:
+        target = str(path or "").strip()
+        if not target:
+            return
+        with self._web_files_lock:
+            self._web_files = [x for x in self._web_files if x != target]
+            self._current_file = self._web_files[-1] if self._web_files else self._drop_zone.current_file()
+
+    def _list_friday_knowledge(self) -> list[dict]:
+        try:
+            from core.knowledge_store import get_knowledge_store
+            return get_knowledge_store().list_docs()
+        except Exception:
+            return []
+
+    def _remove_friday_knowledge(self, doc_id: str) -> bool:
+        try:
+            from core.knowledge_store import get_knowledge_store
+            ok = get_knowledge_store().forget(doc_id)
+            if ok and self._friday_web is not None:
+                self._friday_web.push_log(f"SYS: Removed document '{doc_id}' from knowledge memory.")
+            return ok
+        except Exception:
+            return False
+
     def _handle_friday_command(self, text: str, files: list[str] | None = None) -> None:
         if not text:
             return
         # Note: React UI already logs "YOU: <text>" on submit; do not duplicate it here.
         attached = [str(p) for p in (files or []) if p and Path(str(p)).is_file()]
         if attached:
-            try:
-                self.current_file = Path(attached[-1])
-            except Exception:
-                pass
+            with self._web_files_lock:
+                for ap in attached:
+                    if ap not in self._web_files:
+                        self._web_files.append(ap)
+                del self._web_files[:-10]
+            self._current_file = attached[-1]
             if len(attached) == 1:
                 prompt = f"{text}\n[Attached file: {attached[0]}]"
             else:
@@ -6375,6 +6500,10 @@ class MainWindow(QMainWindow):
             "brief": self._toggle_brief,
             "wake": self._open_launch_wake_panel,
             "voice": self._toggle_mute,
+            "mic_off": lambda: self._set_mic_mode("active" if self._mic_mode == "muted" else "muted"),
+            "mic_standby": lambda: self._set_mic_mode("active" if self._mic_mode == "standby" else "standby"),
+            "briefing_toggle": self._toggle_briefing_notes,
+            "briefing_read": self._read_verified_briefing_ui,
             "screen": self._toggle_continuous_screen,
             "memory": self._open_memory_panel,
             "intelligence": self._open_intelligence_panel,
@@ -6625,21 +6754,81 @@ class MainWindow(QMainWindow):
         if self.on_interrupt:
             self.on_interrupt()
 
-    def _toggle_mute(self):
-        self._muted = not self._muted
-        self.hud.muted = self._muted
+    def _get_friday_web_status(self) -> dict:
+        b_active, b_count = False, 0
+        try:
+            from core.briefing_notes import get_briefing_manager
+            st = get_briefing_manager().status()
+            b_active = bool(st.get("active"))
+            b_count = int(st.get("note_count", 0))
+        except Exception:
+            pass
+        return {
+            "mic_mode": getattr(self, "_mic_mode", "active"),
+            "briefing_active": b_active,
+            "briefing_count": b_count,
+        }
+
+    def _set_mic_mode(self, mode: str, *, log: bool = True) -> str:
+        m = str(mode or "active").strip().lower()
+        if m not in ("active", "standby", "muted"):
+            m = "active"
+        self._mic_mode = m
+        self._muted = (m == "muted")
+        self.hud.muted = (m == "muted")
+        if m == "standby" and self.on_interrupt:
+            # Cut off current speaker playback immediately while keeping mic 100% ON!
+            try:
+                self.on_interrupt()
+            except Exception:
+                pass
         if getattr(self, "_wake_engine", None) is not None:
-            self._wake_engine.set_muted(self._muted)
+            # Hard 'muted' clears RAM ring buffer & stops wake engine.
+            # 'standby' keeps mic ON (voice output muted) + wake detection available.
+            self._wake_engine.set_muted(m == "muted")
         if getattr(self, "_audio_intel", None) is not None:
-            self._audio_intel.set_mic_muted(self._muted)
+            self._audio_intel.set_mic_muted(m == "muted")
         self._update_tray_tooltip()
         self._style_mute_btn()
-        if self._muted:
-            self._apply_state("MUTED")
-            self._log.append_log("SYS: Microphone muted.")
-        else:
-            self._apply_state("LISTENING")
-            self._log.append_log("SYS: Microphone active.")
+        state_map = {"active": "LISTENING", "standby": "SLEEPING", "muted": "MUTED"}
+        self._state_sig.emit(state_map[m])
+        if self._friday_web is not None:
+            self._friday_web.push_mic_mode(m)
+        if log:
+            msg_map = {
+                "active": "SYS: Voice & microphone active — listening and speaking.",
+                "standby": "SYS: Voice output muted (MIC STILL ON — I keep listening & replying in text). Say 'friday wake up' or 'unmute' to speak again.",
+                "muted": "SYS: Microphone OFF (hard muted — zero audio captured).",
+            }
+            self._log.append_log(msg_map[m])
+        return m
+
+    def _toggle_briefing_notes(self) -> None:
+        from core.briefing_notes import get_briefing_manager
+        mgr = get_briefing_manager()
+        res = mgr.stop() if mgr.active else mgr.start()
+        st = mgr.status()
+        if self._friday_web is not None:
+            self._friday_web.push_briefing_status(st["active"], st["note_count"])
+            self._friday_web.push_log(f"SYS: {res['message']}")
+
+    def _read_verified_briefing_ui(self) -> None:
+        def _worker():
+            from core.briefing_notes import get_briefing_manager
+            res = get_briefing_manager().read_verified_briefing()
+            if self._friday_web is not None:
+                if res.get("ok"):
+                    self._friday_web.push_log(f"F.R.I.D.A.Y.: {res['summary']}")
+                else:
+                    self._friday_web.push_log(f"SYS: Briefing locked — {res.get('error', 'Verification failed.')}")
+        threading.Thread(target=_worker, daemon=True, name="friday-briefing-verify").start()
+
+    def _toggle_mute(self):
+        cur = getattr(self, "_mic_mode", "active")
+        # Regular click toggles ACTIVE ⇄ STANDBY (wake-only), or exits hard MUTED → ACTIVE.
+        # Shift+Click (mic_off) toggles hard hardware MUTED.
+        nxt = "standby" if cur == "active" else "active"
+        self._set_mic_mode(nxt)
 
     def _style_mute_btn(self):
         if self._muted:
@@ -6784,17 +6973,32 @@ class FridayUI:
     def muted(self) -> bool:
         return self._win._muted
 
+    @property
+    def mic_mode(self) -> str:
+        return getattr(self._win, "_mic_mode", "muted" if self._win._muted else "active")
+
+    @mic_mode.setter
+    def mic_mode(self, mode: str):
+        self._win._set_mic_mode(mode)
+
     @muted.setter
     def muted(self, v: bool):
-        if v != self._win._muted:
-            self._win._toggle_mute()
+        want = "muted" if v else "active"
+        if want != self.mic_mode:
+            self._win._set_mic_mode(want)
 
     @property
     def current_file(self) -> str | None:
+        with self._win._web_files_lock:
+            if self._win._web_files:
+                return self._win._web_files[-1]
         return self._win._drop_zone.current_file()
 
     @property
     def current_files(self) -> list[str]:
+        with self._win._web_files_lock:
+            if self._win._web_files:
+                return list(self._win._web_files)
         return self._win._drop_zone.current_files()
 
     def set_suggestions(self, items: list[str]) -> None:

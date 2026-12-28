@@ -15,7 +15,7 @@ export default function ControlSidebar({onAction,settings,mic,online,connected})
    </nav>
   </Panel>
   <Panel className="system-panel">
-   {[['cpu','AI CORE',connected?'LINKED':'UI READY'],['shield','SECURITY','LOCAL UI'],['network','NETWORK',online?'ONLINE':'OFFLINE']].map(([ico,label,val])=><div className="system-line" key={label}><Icon name={ico} size={20}/><span>{label}</span><b className={val==='OFFLINE'?'bad':''}>{val}</b></div>)}
+   {[['cpu','AI CORE',connected?'LINKED':'UI READY'],['shield','SECURITY','LOCAL UI'],['network','NETWORK',online?'ONLINE':'OFFLINE']].map(([ico,label,val])=><button type="button" className="system-line system-line-btn" key={label} onClick={()=>onAction('analytics')} title="Open live system, audio, memory & IoT telemetry"><Icon name={ico} size={20}/><span>{label}</span><b className={val==='OFFLINE'?'bad':''}>{val}</b></button>)}
   </Panel>
  </aside>;
 }

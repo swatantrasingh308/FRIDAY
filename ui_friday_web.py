@@ -235,12 +235,22 @@ class _FridayHTTPServer:
         on_command: Callable[[str, list[str]], None],
         on_action: Callable[[str], None],
         on_feedback: Callable[[str, dict], None],
+        on_file_uploaded: Optional[Callable[[str, str, bool], dict]] = None,
+        on_file_removed: Optional[Callable[[str], None]] = None,
+        on_knowledge_list: Optional[Callable[[], list[dict]]] = None,
+        on_knowledge_remove: Optional[Callable[[str], bool]] = None,
+        get_status: Optional[Callable[[], dict]] = None,
     ) -> None:
         self._directory = directory
         self._hub = hub
         self._on_command = on_command
         self._on_action = on_action
         self._on_feedback = on_feedback
+        self._on_file_uploaded = on_file_uploaded
+        self._on_file_removed = on_file_removed
+        self._on_knowledge_list = on_knowledge_list
+        self._on_knowledge_remove = on_knowledge_remove
+        self._get_status = get_status
         self._upload_dir = Path(tempfile.gettempdir()) / "friday_uploads"
         self._upload_dir.mkdir(parents=True, exist_ok=True)
 
@@ -286,12 +296,42 @@ class _FridayHTTPServer:
             def do_GET(self) -> None:  # noqa: N802
                 req_path = urlparse(self.path or "/").path
                 if req_path == "/api/health":
+                    st = bridge_ref._get_status() if bridge_ref._get_status else {}
                     self._send_json(200, {
                         "ok": True,
                         "host": True,
                         "assistant": "F.R.I.D.A.Y.",
                         "server_time": time.time(),
+                        "mic_mode": st.get("mic_mode", "active"),
+                        "briefing_active": bool(st.get("briefing_active", False)),
+                        "briefing_count": int(st.get("briefing_count", 0)),
                     })
+                    return
+                if req_path == "/api/knowledge":
+                    docs = bridge_ref._on_knowledge_list() if bridge_ref._on_knowledge_list else []
+                    self._send_json(200, {"ok": True, "docs": docs})
+                    return
+                if req_path == "/api/analytics":
+                    try:
+                        from core.realtime_analytics import get_analytics
+                        self._send_json(200, {"ok": True, **get_analytics().snapshot()})
+                    except Exception as exc:
+                        self._send_json(500, {"ok": False, "error": str(exc)})
+                    return
+                if req_path == "/api/intelligence/summary":
+                    try:
+                        from intelligence.engine import get_intelligence
+                        self._send_json(200, get_intelligence().summary_for_ui())
+                    except Exception as exc:
+                        self._send_json(500, {"ok": False, "error": str(exc)})
+                    return
+                if req_path == "/api/iot/status":
+                    try:
+                        from core.iot_hub import get_iot_hub
+                        hub = get_iot_hub()
+                        self._send_json(200, {"ok": True, **hub.hub_status(), "devices": hub.list_devices()})
+                    except Exception as exc:
+                        self._send_json(500, {"ok": False, "error": str(exc)})
                     return
                 if req_path == "/api/events":
                     self.send_response(200)
@@ -302,7 +342,14 @@ class _FridayHTTPServer:
                     self.end_headers()
                     q = bridge_ref._hub.subscribe()
                     try:
-                        sync = json.dumps({"type": "sync", "server_time": time.time()})
+                        st = bridge_ref._get_status() if bridge_ref._get_status else {}
+                        sync = json.dumps({
+                            "type": "sync",
+                            "server_time": time.time(),
+                            "mic_mode": st.get("mic_mode", "active"),
+                            "briefing_active": bool(st.get("briefing_active", False)),
+                            "briefing_count": int(st.get("briefing_count", 0)),
+                        })
                         self.wfile.write(f"data: {sync}\n\n".encode("utf-8"))
                         self.wfile.flush()
                         while True:
@@ -331,17 +378,39 @@ class _FridayHTTPServer:
                         return
                     qs = parse_qs(parsed.query)
                     raw_name = (qs.get("name") or ["attachment.bin"])[0]
+                    notify_flag = (qs.get("notify") or ["1"])[0] not in ("0", "false", "no")
                     safe_name = _sanitize_filename(raw_name)
                     target = bridge_ref._upload_dir / f"{int(time.time() * 1000)}_{safe_name}"
                     try:
                         data = self.rfile.read(length)
                         target.write_bytes(data)
-                        self._send_json(200, {"ok": True, "path": str(target), "name": safe_name})
+                        ingest: dict = {}
+                        if bridge_ref._on_file_uploaded is not None:
+                            try:
+                                ingest = bridge_ref._on_file_uploaded(str(target), safe_name, notify_flag) or {}
+                            except Exception as ie:
+                                ingest = {"ok": False, "status": "error", "error": str(ie)}
+                        resp = {"ok": True, "path": str(target), "name": safe_name}
+                        resp.update({k: v for k, v in ingest.items() if k not in ("excerpt",)})
+                        self._send_json(200, resp)
                     except Exception as e:
                         self._send_json(500, {"ok": False, "error": str(e)})
                     return
 
                 body = self._read_json()
+                if req_path == "/api/files/remove":
+                    fp = str(body.get("path", "")).strip()
+                    if fp and bridge_ref._on_file_removed is not None:
+                        bridge_ref._on_file_removed(fp)
+                    self._send_json(200, {"ok": True})
+                    return
+                if req_path == "/api/knowledge/remove":
+                    doc_id = str(body.get("doc_id", "")).strip()
+                    removed = False
+                    if doc_id and bridge_ref._on_knowledge_remove is not None:
+                        removed = bool(bridge_ref._on_knowledge_remove(doc_id))
+                    self._send_json(200, {"ok": True, "removed": removed})
+                    return
                 if req_path == "/api/command":
                     text = str(body.get("text", "")).strip()
                     files = body.get("files", [])
@@ -405,6 +474,11 @@ class FridayWebView(QWidget):
         on_command: Optional[Callable[[str, list[str]], None]] = None,
         on_action: Optional[Callable[[str], None]] = None,
         on_feedback: Optional[Callable[[str, dict], None]] = None,
+        on_file_uploaded: Optional[Callable[[str, str, bool], dict]] = None,
+        on_file_removed: Optional[Callable[[str], None]] = None,
+        on_knowledge_list: Optional[Callable[[], list[dict]]] = None,
+        on_knowledge_remove: Optional[Callable[[str], bool]] = None,
+        get_status: Optional[Callable[[], dict]] = None,
         on_window_closed: Optional[Callable[[], None]] = None,
         on_window_failed: Optional[Callable[[], None]] = None,
     ) -> None:
@@ -412,6 +486,11 @@ class FridayWebView(QWidget):
         self._on_command = on_command
         self._on_action = on_action
         self._on_feedback = on_feedback
+        self._on_file_uploaded = on_file_uploaded
+        self._on_file_removed = on_file_removed
+        self._on_knowledge_list = on_knowledge_list
+        self._on_knowledge_remove = on_knowledge_remove
+        self._get_status = get_status
         self._on_window_closed = on_window_closed
         self._on_window_failed = on_window_failed
         self._last_level_ts = 0.0
@@ -434,6 +513,11 @@ class FridayWebView(QWidget):
             on_command=lambda text, files: self._cmd_sig.emit(text, files),
             on_action=lambda key: self._act_sig.emit(key),
             on_feedback=lambda t, e: self._fb_sig.emit(t, e),
+            on_file_uploaded=self._on_file_uploaded,
+            on_file_removed=self._on_file_removed,
+            on_knowledge_list=self._on_knowledge_list,
+            on_knowledge_remove=self._on_knowledge_remove,
+            get_status=self._get_status,
         )
 
         # Fallback status/re-open panel inside the hidden PyQt6 host shell
@@ -533,6 +617,32 @@ class FridayWebView(QWidget):
         if not msg:
             return
         self._hub.publish({"type": "log", "role": role, "text": msg})
+
+    def push_file_status(self, payload: dict) -> None:
+        data = dict(payload or {})
+        data["type"] = "fileStatus"
+        self._hub.publish(data)
+
+    def push_mic_mode(self, mode: str) -> None:
+        self._hub.publish({"type": "micMode", "mode": str(mode or "active")})
+
+    def push_briefing_status(self, active: bool, count: int = 0) -> None:
+        self._hub.publish({"type": "briefingStatus", "active": bool(active), "count": int(count)})
+
+    def push_workflow_progress(self, payload: dict) -> None:
+        data = dict(payload or {})
+        data["type"] = "workflowProgress"
+        self._hub.publish(data)
+
+    def push_telemetry(self, payload: dict) -> None:
+        data = dict(payload or {})
+        data["type"] = "telemetry"
+        self._hub.publish(data)
+
+    def push_emotion(self, payload: dict) -> None:
+        data = dict(payload or {})
+        data["type"] = "emotion"
+        self._hub.publish(data)
 
     def push_state(self, state: str) -> None:
         self._hub.publish({"type": "state", "state": str(state or "idle")})

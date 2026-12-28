@@ -467,6 +467,91 @@ class AdaptiveIntelligence:
         rep["neural_quantization"] = self.neural_scorer.quantization_report()
         return rep
 
+    def consolidate_memories(
+        self,
+        *,
+        user_id: str | None = None,
+        max_age_days: float = 45.0,
+        min_importance: float = 0.25,
+    ) -> dict[str, Any]:
+        """Idle-safe maintenance: expire stale low-importance unpinned/unconfirmed
+        memories while strictly protecting pinned and confirmed facts."""
+        uid = user_id or self.user_id
+        cutoff = time.time() - max(1.0, float(max_age_days)) * 86400.0
+        rows = self.db.query_all(
+            "SELECT memory_id, pinned, confirmed, importance, last_accessed "
+            "FROM memories WHERE user_id = ? AND superseded_by IS NULL",
+            (uid,),
+        )
+        expired = 0
+        kept = 0
+        for r in rows:
+            protected = bool(r.get("pinned")) or bool(r.get("confirmed"))
+            stale = float(r.get("last_accessed") or 0.0) < cutoff
+            low_imp = float(r.get("importance") or 0.5) < float(min_importance)
+            if not protected and stale and low_imp:
+                self.db.execute("DELETE FROM memories WHERE memory_id = ?", (r["memory_id"],))
+                self.memory._invalidate_cache(r["memory_id"])
+                expired += 1
+            else:
+                kept += 1
+        return {"ok": True, "total_checked": len(rows), "expired": expired, "kept": kept}
+
+    def unified_recall(
+        self,
+        query: str,
+        *,
+        user_id: str | None = None,
+        limit: int = 6,
+    ) -> dict[str, Any]:
+        """Single merged retriever across semantic SQLite memories, legacy JSON,
+        uploaded document knowledge chunks, and timestamped conversation archives."""
+        uid = user_id or self.user_id
+        q = str(query or "").strip()
+        sources: dict[str, Any] = {
+            "semantic": [],
+            "legacy": "",
+            "documents": [],
+            "conversations": "",
+        }
+        try:
+            sources["semantic"] = self.memory.retrieve(q, user_id=uid, limit=max(1, limit))
+        except Exception:
+            pass
+        try:
+            from memory.memory_manager import search_memory
+            sources["legacy"] = search_memory(q, limit=max(1, limit))
+        except Exception:
+            pass
+        try:
+            from core.knowledge_store import get_knowledge_store
+            sources["documents"] = get_knowledge_store().search(q, limit=min(4, max(1, limit)))
+        except Exception:
+            pass
+        try:
+            from core.conversation_archive import format_conversations_for_recall
+            sources["conversations"] = format_conversations_for_recall(q, limit=3)
+        except Exception:
+            pass
+        return {"ok": True, "query": q, "sources": sources}
+
+    def summary_for_ui(self, user_id: str | None = None) -> dict[str, Any]:
+        uid = user_id or self.user_id
+        docs = []
+        try:
+            from core.knowledge_store import get_knowledge_store
+            docs = get_knowledge_store().list_docs()
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "stats": self.dashboard_stats(uid),
+            "memory_count": len(self.memory.list_memories(uid, limit=500)),
+            "knowledge_docs_count": len(docs),
+            "knowledge_docs": docs[:20],
+            "note": "Adaptive learning uses RAG knowledge chunks, semantic memory consolidation, feedback rewards, and LinUCB strategy adaptation (base LLM weights are not retrained locally).",
+        }
+
     def export_user_data(self, user_id: str | None = None) -> dict[str, Any]:
         uid = user_id or self.user_id
         return {

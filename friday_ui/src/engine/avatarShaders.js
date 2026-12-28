@@ -17,7 +17,10 @@ export const avatarFragment = /* glsl */ `
   uniform vec2 uEyeR;         // right eye center in source pixels
   uniform vec2 uFaceCenter;   // face center in source pixels
   uniform vec2 uProjector;    // projector center in source pixels
-  uniform float uTime, uOpen, uWidth, uRound, uEnergy, uBlink, uEffects, uScan, uLightIntensity;
+  uniform vec2 uGaze;
+  uniform float uTime, uOpen, uWidth, uRound, uClosure, uEnergy, uBlink;
+  uniform float uBrow, uSmile, uListen, uThink, uNod, uTilt;
+  uniform float uEffects, uScan, uLightIntensity;
   varying vec2 vUv;
 
   float ellipse(vec2 p, vec2 center, vec2 radii) {
@@ -44,55 +47,88 @@ export const avatarFragment = /* glsl */ `
     vec2 p = q + uCrop.xy;
     vec2 src = p;
 
-    // ── Mouth deformation: pinned surrounding skin, separate upper/lower lips ──
+    // ── Subtle localized head nod/tilt coupled to speech cadence & state ──
+    float headMask = 1.0 - smoothstep(0.62, 1.08, ellipse(p, uFaceCenter, vec2(215.0, 295.0)));
+    vec2 relH = p - uFaceCenter;
+    float tiltAng = uTilt * headMask * 0.032;
+    float cs = cos(tiltAng), sn = sin(tiltAng);
+    vec2 rotH = vec2(relH.x * cs - relH.y * sn, relH.x * sn + relH.y * cs) + uFaceCenter;
+    src = mix(src, rotH, headMask * 0.65);
+    src.y += headMask * (sin(uTime * 1.48) * uEffects * 1.6 - uNod * 6.5);
+
+    // ── Eyebrow lift (greeting/listening/speaking) & gentle focus furrow (thinking) ──
+    for (int i = 0; i < 2; i++) {
+      float side = i == 0 ? -1.0 : 1.0;
+      vec2 browC = vec2(uFaceCenter.x + side * 72.0, uEyeL.y - 58.0);
+      float bMask = 1.0 - smoothstep(0.25, 1.0, ellipse(p, browC, vec2(66.0, 28.0)));
+      float innerFurrow = exp(-pow((p.x - uFaceCenter.x) / 48.0, 2.0)) * uThink;
+      src.y += bMask * (uBrow * 8.5 - innerFurrow * 6.5);
+    }
+
+    // ── Warm cheek & lip-corner smile lift ──
+    float smileAmt = clamp(uSmile, 0.0, 1.0);
+    for (int i = 0; i < 2; i++) {
+      float side = i == 0 ? -1.0 : 1.0;
+      vec2 corner = uMouth + vec2(side * 52.0, 2.0);
+      float sMask = 1.0 - smoothstep(0.2, 1.0, ellipse(p, corner, vec2(38.0, 30.0)));
+      src.y += sMask * smileAmt * 6.5;
+      src.x -= sMask * side * smileAmt * 4.2;
+    }
+
+    // ── Mouth deformation: pinned surrounding skin, separate upper/lower lips + M/B/P closure ──
     vec2 d = p - uMouth;
-    float openAmt = clamp(uOpen, 0.0, 1.0);
+    float closeAmt = clamp(uClosure, 0.0, 1.0);
+    float openAmt = clamp(uOpen * (1.0 - closeAmt * 0.92), 0.0, 1.0);
     float widthAmt = clamp(uWidth, -0.5, 0.5);
     float roundAmt = clamp(uRound, 0.0, 1.0);
 
     // Pin cheek/chin skin tightly outside the lip envelope
-    float lipMask = 1.0 - smoothstep(0.32, 0.98, ellipse(p, uMouth, vec2(68.0, 34.0)));
-    float centerWeight = exp(-pow(d.x / 40.0, 2.0));
-    float lowerLip = smoothstep(-0.5, 10.5, d.y);
-    float upperLip = 1.0 - smoothstep(-9.0, 1.0, d.y);
+    float lipMask = 1.0 - smoothstep(0.32, 0.98, ellipse(p, uMouth, vec2(70.0, 38.0)));
+    float centerWeight = exp(-pow(d.x / 42.0, 2.0));
+    float lowerLip = smoothstep(-0.5, 11.0, d.y);
+    float upperLip = 1.0 - smoothstep(-9.5, 1.0, d.y);
 
     // Soft localized jaw drop that settles cleanly to rest without shifting chin
-    float jawMask = (1.0 - smoothstep(0.15, 1.0, ellipse(p, uMouth + vec2(0.0, 22.0), vec2(52.0, 26.0)))) * smoothstep(2.0, 22.0, d.y);
+    float jawMask = (1.0 - smoothstep(0.15, 1.0, ellipse(p, uMouth + vec2(0.0, 24.0), vec2(54.0, 28.0)))) * smoothstep(2.0, 24.0, d.y);
 
-    src.y -= lipMask * centerWeight * (lowerLip * openAmt * 12.5 - upperLip * openAmt * 3.8);
-    src.y -= jawMask * centerWeight * openAmt * 2.8;
-    src.x -= d.x * lipMask * (widthAmt * 0.30 - roundAmt * 0.18);
+    src.y -= lipMask * centerWeight * (lowerLip * openAmt * 18.0 - upperLip * openAmt * 5.0);
+    src.y -= jawMask * centerWeight * openAmt * 4.2;
+    src.y += lipMask * centerWeight * sign(d.y) * closeAmt * smoothstep(0.0, 12.0, abs(d.y)) * 3.8;
+    src.x -= d.x * lipMask * (widthAmt * 0.34 - roundAmt * 0.22);
 
-    // ── Eyelid blink: upper lid does most of the movement, iris stays stable ──
+    // ── Eyelid blink + subtle blue-iris gaze saccades ──
     for (int i = 0; i < 2; i++) {
       vec2 eye = i == 0 ? uEyeL : uEyeR;
       vec2 ed = p - eye;
-      // Weight upper lid strongly so lower lid and highlights stay grounded
+      float irisMask = 1.0 - smoothstep(0.38, 0.95, ellipse(p, eye, vec2(26.0, 16.0)));
+      src -= uGaze * irisMask * (1.0 - uBlink) * 4.5;
       float upperWeight = smoothstep(8.0, -14.0, ed.y);
       float eMask = (1.0 - smoothstep(0.28, 1.0, ellipse(p, eye, vec2(40.0, 19.0)))) * (0.28 + 0.72 * upperWeight);
-      src.y = eye.y + (src.y - eye.y) * (1.0 + uBlink * eMask * 2.35);
+      src.y = eye.y + (src.y - eye.y) * (1.0 + uBlink * eMask * 2.45);
     }
 
     vec3 color = imageAt(src);
 
     // ── Subtle shaded mouth aperture + understated upper teeth ──
-    float rx = 42.0 * (1.0 + widthAmt * 0.36 - roundAmt * 0.20);
-    float halfH = max(0.01, openAmt * 9.2);
-    float cavity = ellipse(p, uMouth + vec2(0.0, openAmt * 2.8), vec2(rx, halfH));
-    float aperture = (1.0 - smoothstep(0.68, 1.0, cavity)) * smoothstep(0.06, 0.24, openAmt);
+    float rx = 44.0 * (1.0 + widthAmt * 0.36 - roundAmt * 0.22);
+    float halfH = max(0.01, openAmt * 13.5);
+    float cavity = ellipse(p, uMouth + vec2(0.0, openAmt * 3.2), vec2(rx, halfH));
+    float aperture = (1.0 - smoothstep(0.64, 1.0, cavity)) * smoothstep(0.04, 0.20, openAmt) * (1.0 - closeAmt * 0.95);
 
     // Graduated dark interior (darker at center/corners, subtle warm lip bounce)
-    float depthShade = clamp(1.0 - abs(d.y - openAmt * 2.2) / max(halfH, 0.01), 0.0, 1.0);
-    vec3 inner = mix(vec3(0.085, 0.032, 0.035), vec3(0.155, 0.056, 0.052), depthShade * 0.65);
+    float depthShade = clamp(1.0 - abs(d.y - openAmt * 2.4) / max(halfH, 0.01), 0.0, 1.0);
+    vec3 inner = mix(vec3(0.082, 0.028, 0.032), vec3(0.16, 0.058, 0.052), depthShade * 0.65);
 
     // Understated upper teeth visible only on more open shapes
-    float teethReveal = smoothstep(0.24, 0.55, openAmt);
-    float toothBand = (1.0 - smoothstep(0.24, 0.52, abs(d.x) / max(rx, 0.001)))
-      * smoothstep(-halfH * 0.88, -halfH * 0.58, d.y)
-      * (1.0 - smoothstep(-halfH * 0.32, -halfH * 0.12, d.y));
-    inner = mix(inner, vec3(0.68, 0.62, 0.56), toothBand * teethReveal * 0.36);
+    float teethReveal = smoothstep(0.22, 0.50, openAmt);
+    float toothBand = (1.0 - smoothstep(0.22, 0.52, abs(d.x) / max(rx, 0.001)))
+      * smoothstep(-halfH * 0.88, -halfH * 0.55, d.y)
+      * (1.0 - smoothstep(-halfH * 0.30, -halfH * 0.10, d.y));
+    inner = mix(inner, vec3(0.70, 0.64, 0.58), toothBand * teethReveal * 0.44);
 
-    color = mix(color, inner, aperture * 0.86);
+    color = mix(color, inner, aperture * 0.88);
+    float pressLine = (1.0 - smoothstep(0.0, 5.0, abs(d.y))) * (1.0 - smoothstep(26.0, 44.0, abs(d.x)));
+    color *= 1.0 - pressLine * closeAmt * 0.24;
 
     // Subtle soft lip dimming during rest-to-blink? No: keep lip line crisp & intact.
     // Very slight upper-lid shadow during peak blink

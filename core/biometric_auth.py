@@ -25,10 +25,13 @@ def check_windows_hello_availability() -> dict[str, Any]:
         return {"available": False, "status": "NotWindows", "reason": "Windows Hello is Windows-only."}
     ps = (
         "$ErrorActionPreference='Stop';"
+        "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
         "[void][Windows.Security.Credentials.UI.UserConsentVerifier,Windows.Security.Credentials.UI,ContentType=WindowsRuntime];"
+        "$asTask=[System.WindowsRuntimeSystemExtensions].GetMethods()|?{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'}|Select-Object -First 1;"
         "$op=[Windows.Security.Credentials.UI.UserConsentVerifier]::CheckAvailabilityAsync();"
-        "$res=[System.WindowsRuntimeSystemExtensions]::AsTask($op).GetAwaiter().GetResult();"
-        "Write-Output $res.ToString()"
+        "$netTask=$asTask.MakeGenericMethod([Windows.Security.Credentials.UI.UserConsentVerifierAvailability]).Invoke($null,@($op));"
+        "$netTask.Wait(-1)|Out-Null;"
+        "Write-Output $netTask.Result.ToString()"
     )
     try:
         r = subprocess.run(
@@ -75,9 +78,14 @@ def request_biometric_verification(reason: str = "Authorize sensitive F.R.I.D.A.
         }
     safe_reason = reason.replace("'", " ").replace('"', " ")[:120]
     ps = (
+        "$ErrorActionPreference='Stop';"
+        "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
+        "[void][Windows.Security.Credentials.UI.UserConsentVerifier,Windows.Security.Credentials.UI,ContentType=WindowsRuntime];"
+        "$asTask=[System.WindowsRuntimeSystemExtensions].GetMethods()|?{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'}|Select-Object -First 1;"
         f"$op=[Windows.Security.Credentials.UI.UserConsentVerifier]::RequestVerificationAsync('{safe_reason}');"
-        "$res=[System.WindowsRuntimeSystemExtensions]::AsTask($op).GetAwaiter().GetResult();"
-        "Write-Output $res.ToString()"
+        "$netTask=$asTask.MakeGenericMethod([Windows.Security.Credentials.UI.UserConsentVerificationResult]).Invoke($null,@($op));"
+        "$netTask.Wait(-1)|Out-Null;"
+        "Write-Output $netTask.Result.ToString()"
     )
     try:
         r = subprocess.run(

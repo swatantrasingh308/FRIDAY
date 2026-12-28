@@ -4,7 +4,6 @@ import ControlSidebar from './components/ControlSidebar.jsx';
 import BodyStage from './components/BodyStage.jsx';
 import VoiceVisualizer from './components/VoiceVisualizer.jsx';
 import ActivityLog from './components/ActivityLog.jsx';
-import FileUpload from './components/FileUpload.jsx';
 import CommandInput from './components/CommandInput.jsx';
 import SettingsDialog from './components/SettingsDialog.jsx';
 import {SpeechEngine} from './engine/SpeechEngine.js';
@@ -23,13 +22,14 @@ const initial=()=>[record('SYS','F.R.I.D.A.Y. interface initialized.')];
  * onAction(action) -> handled boolean/Promise<boolean>, optional
  * onReady(api) exposes speak, playAudio, beginExternal, pushViseme, stop, log.
  */
-export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,onStop}){
+export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,onStop,onFileAttach,onFileRemove,knowledgeDocs=[],onForgetDoc,hostMicMode,briefing={active:false,count:0},onBriefingToggle,onBriefingRead}){
  const [entries,setEntries]=useState(initial),[files,setFiles]=useState([]),[mode,setMode]=useState('idle');
  const [settings,setSettings]=useState(loadPrefs);
- const [dialog,setDialog]=useState(null),[mic,setMic]=useState(false),[busy,setBusy]=useState(false),[online,setOnline]=useState(navigator.onLine);
+ const [dialog,setDialog]=useState(null),[mic,setMic]=useState(false),[micMode,setMicMode]=useState('active'),[busy,setBusy]=useState(false),[online,setOnline]=useState(navigator.onLine);
  const engine=useRef(null),recognizer=useRef(null),abort=useRef(null),latest=useRef({}),root=useRef(null);
+ const effMicMode=hostMicMode||micMode;
  const log=useCallback((role,text)=>setEntries(prev=>[...prev.slice(-199),record(role,text)]),[]);
- const status=busy?'Processing command…':mode!=='idle'?'Speaking response…':mic?'Listening for your voice…':onCommand?'System ready. Awaiting command…':'Demo ready. Awaiting command…';
+ const status=busy?'Processing command…':mode!=='idle'?'Speaking response…':effMicMode==='muted'?'Mic OFF (hard muted)':effMicMode==='standby'?'Voice muted (mic ON) — say "friday wake up"':mic?'Listening for your voice…':onCommand?'System ready. Awaiting command…':'Demo ready. Awaiting command…';
  latest.current={settings,files,onCommand,log};
  const stopMic=useCallback(()=>{try{recognizer.current?.abort();}catch{}recognizer.current=null;setMic(false);},[]);
  const stop=useCallback(()=>{abort.current?.abort();abort.current=null;setBusy(false);engine.current?.stop();stopMic();onStop?.();},[stopMic,onStop]);
@@ -44,15 +44,23 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
   function hostLog(e){const d=e.detail||{};if(d.text)log(d.role||'SYS',d.text);}
   function hostState(e){
    const st=String(e.detail?.state||'').toLowerCase();
-   setMic(['listening','active','wake'].includes(st));
+   setMic(['listening','active','wake','sleeping','standby'].includes(st));
+   if(st==='muted')setMicMode('muted');
+   else if(st==='sleeping'||st==='standby')setMicMode('standby');
+   else if(['listening','active','wake','speaking'].includes(st))setMicMode('active');
    setBusy(st==='thinking'||st==='processing');
    const externalDone=instance.frame.mode==='external' && ['listening','thinking','processing'].includes(st);
    if(externalDone || ['idle','sleeping','muted','standby'].includes(st))instance.stop();
   }
   function hostLevel(e){instance.setInputLevel?.(e.detail?.level??0);}
+  function hostFileStatus(e){
+   const d=e.detail||{};
+   if(!d.name&&!d.path)return;
+   setFiles(prev=>prev.map(item=>(item.serverPath&&d.path&&item.serverPath===d.path)||(item.file?.name===d.name&&item.status==='uploading')?{...item,status:d.status||item.status,serverPath:d.path||item.serverPath,chunks:d.chunks??item.chunks,chars:d.chars??item.chars,docId:d.doc_id||item.docId,summary:d.summary||item.summary,error:d.error||item.error}:item));
+  }
   function viseme(e){const d=e.detail||{};if(d.end)instance.stop();else instance.pushViseme(d.viseme,d.energy,d.durationMs);}
-  window.addEventListener('friday:reply',reply);window.addEventListener('friday:log',hostLog);window.addEventListener('friday:state',hostState);window.addEventListener('friday:audioLevel',hostLevel);window.addEventListener('friday:viseme',viseme);
-  return()=>{window.removeEventListener('friday:reply',reply);window.removeEventListener('friday:log',hostLog);window.removeEventListener('friday:state',hostState);window.removeEventListener('friday:audioLevel',hostLevel);window.removeEventListener('friday:viseme',viseme);instance.dispose();engine.current=null;};
+  window.addEventListener('friday:reply',reply);window.addEventListener('friday:log',hostLog);window.addEventListener('friday:state',hostState);window.addEventListener('friday:audioLevel',hostLevel);window.addEventListener('friday:fileStatus',hostFileStatus);window.addEventListener('friday:viseme',viseme);
+  return()=>{window.removeEventListener('friday:reply',reply);window.removeEventListener('friday:log',hostLog);window.removeEventListener('friday:state',hostState);window.removeEventListener('friday:audioLevel',hostLevel);window.removeEventListener('friday:fileStatus',hostFileStatus);window.removeEventListener('friday:viseme',viseme);instance.dispose();engine.current=null;};
  },[log,onReady]);
  useEffect(()=>{const update=()=>setOnline(navigator.onLine);window.addEventListener('online',update);window.addEventListener('offline',update);return()=>{window.removeEventListener('online',update);window.removeEventListener('offline',update);};},[]);
  useEffect(()=>{
@@ -75,7 +83,7 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
   const state=latest.current;
   try{
    const handler=state.onCommand||demoCommand;
-   const result=await handler(text,{files:state.files.map(x=>x.file),signal:controller.signal});
+   const result=await handler(text,{files:state.files.map(x=>x.file),uploadedPaths:state.files.map(x=>x.serverPath).filter(Boolean),signal:controller.signal});
    if(controller.signal.aborted)return;
    if(typeof result==='string'){say(result);}
    else if(result){
@@ -86,12 +94,12 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
   }catch(e){if(!controller.signal.aborted)log('SYS','Command failed: '+e.message);}
   finally{if(abort.current===controller){abort.current=null;setBusy(false);}}
  },[log,say,stopMic]);
- const toggleMic=useCallback(()=>{
+ const toggleMic=useCallback((opts={})=>{
   // When connected to the native host, Python owns the microphone (sounddevice).
-  // Route the MIC button to Python's mute/mic toggle so WebView2 never opens a
-  // second competing SpeechRecognition stream or asks for mic permissions.
+  // Regular click cycles ACTIVE ⇄ STANDBY (wake-only); Shift+Click toggles hard MIC OFF.
   if(onAction){
-   Promise.resolve(onAction('voice')).catch(e=>log('SYS','Mic toggle failed: '+e.message));
+   const key=opts?.hardMute?'mic_off':'voice';
+   Promise.resolve(onAction(key)).catch(e=>log('SYS','Mic toggle failed: '+e.message));
    return;
   }
   if(recognizer.current){stopMic();return;}
@@ -107,6 +115,7 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
  },[onAction,stopMic,submit,log]);
  const action=async(key)=>{
   if(key==='hud'){setSettings(s=>({...s,hud:!s.hud}));return;}
+  if(key==='analytics'){setDialog('analytics');return;}
   if(onAction){try{if(await onAction(key))return;}catch(e){log('SYS',e.message);}}
   if(key==='fullscreen'){try{if(document.fullscreenElement)await document.exitFullscreen();else await root.current.requestFullscreen();}catch(e){log('SYS','Fullscreen unavailable: '+e.message);}return;}
   if(key==='settings'||key==='memory'){setDialog(key);return;}
@@ -114,7 +123,29 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
   if(key==='brief'){say('It is '+new Date().toLocaleDateString('en-IN',{weekday:'long',month:'long',day:'numeric'})+'. The local interface is ready.'+(onCommand?'':' Connect your calendar to receive a real briefing.'));return;}
   setDialog(key);
  };
- const addFiles=list=>{setFiles(prev=>[...prev,...list.map(file=>({id:id(),file}))]);log('SYS',list.length+' file(s) attached locally. No upload has been sent.');};
+ const addFiles=list=>{
+  const added=list.map(file=>({id:id(),file,status:onFileAttach?'uploading':'local',serverPath:'',chunks:0,chars:0,summary:'',error:''}));
+  setFiles(prev=>[...prev,...added]);
+  if(onFileAttach){
+   added.forEach(entry=>{
+    Promise.resolve(onFileAttach(entry.file))
+     .then(res=>{
+      setFiles(prev=>prev.map(x=>x.id===entry.id?{...x,status:res?.status||'attached',serverPath:res?.path||'',chunks:res?.chunks||0,chars:res?.chars||0,docId:res?.doc_id||'',summary:res?.summary||'',error:res?.error||''}:x));
+     })
+     .catch(err=>{
+      setFiles(prev=>prev.map(x=>x.id===entry.id?{...x,status:'error',error:err?.message||'Upload failed'}:x));
+      log('SYS',`Upload failed for '${entry.file.name}': ${err?.message||err}`);
+     });
+   });
+  }else{
+   log('SYS',list.length+' file(s) attached locally. Connect F.R.I.D.A.Y. backend to read & learn.');
+  }
+ };
+ const removeFile=fid=>{
+  const target=files.find(f=>f.id===fid);
+  setFiles(list=>list.filter(f=>f.id!==fid));
+  if(target?.serverPath&&onFileRemove)onFileRemove(target.serverPath);
+ };
  const feedback=type=>{onFeedback?.(type,entries.at(-1));if(type==='save'){const blob=new Blob([entries.map(e=>'['+e.time+'] '+e.role+': '+e.text).join('\n')],{type:'text/plain'});const u=URL.createObjectURL(blob);const a=document.createElement('a');a.href=u;a.download='friday-session.txt';a.click();setTimeout(()=>URL.revokeObjectURL(u),2000);}else log('SYS','Feedback marked: '+type);};
  return <main ref={root} className="friday-app">
   <Header/>
@@ -126,8 +157,7 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
    </section>
    <aside className="right-column">
     <ActivityLog entries={entries} onClear={()=>setEntries([])} onFeedback={feedback}/>
-    <FileUpload files={files} onAdd={addFiles} onRemove={fid=>setFiles(list=>list.filter(f=>f.id!==fid))} onPlay={file=>engine.current?.playAudio(file)}/>
-    <CommandInput onSubmit={submit} onStop={stop} onMic={toggleMic} mic={mic} status={status} busy={busy}/>
+    <CommandInput onSubmit={submit} onStop={stop} onMic={toggleMic} mic={mic} micMode={effMicMode} status={status} busy={busy} files={files} onAddFiles={addFiles} onRemoveFile={removeFile} onPlayFile={file=>engine.current?.playAudio(file)} knowledgeDocs={knowledgeDocs} onForgetDoc={onForgetDoc} briefing={briefing} onBriefingToggle={onBriefingToggle} onBriefingRead={onBriefingRead}/>
    </aside>
   </div>
   <footer className="footer"><span>[ESC] Stop · [F11] Fullscreen</span><span>{onCommand?'HOST INTEGRATED':'LOCAL UI DEMO'} · DIMISI TECHNOLOGIES PVT LTD</span></footer>

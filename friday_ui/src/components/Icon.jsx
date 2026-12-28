@@ -16,6 +16,7 @@ const paths={
  shield:<><path d="M12 2l9 4v7c0 5-9 9-9 9s-9-4-9-9V6z"/><path d="m8 12 3 3 5-6"/></>,
  network:<><circle cx="12" cy="4" r="2"/><circle cx="4" cy="19" r="2"/><circle cx="20" cy="19" r="2"/><path d="M12 6v6m-8 5v-5h16v5"/></>,
  upload:<><path d="M7 18H5a4.4 4.4 0 0 1-1-8.7A7 7 0 0 1 18 9a4.5 4.5 0 0 1 1 9h-2M12 13v9m-4-5 4-4 4 4"/></>,
+ attach:<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>,
  send:<><path d="m3 3 19 9-19 9 4-9zM7 12h15"/></>,
  stop:<rect x="6" y="6" width="12" height="12" fill="currentColor" stroke="none"/>,
  close:<path d="m5 5 14 14M19 5 5 19"/>,

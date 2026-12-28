@@ -167,7 +167,7 @@ LIVE_MODEL          = "models/gemini-3.1-flash-live-preview"
 CHANNELS            = 1
 SEND_SAMPLE_RATE    = 16000 
 RECEIVE_SAMPLE_RATE = 24000
-CHUNK_SIZE          = 1024
+CHUNK_SIZE          = 512   # 32 ms input blocks @ 16 kHz (faster speech turnaround than 64 ms)
 
 # RMS below which 16-bit PCM is treated as room silence; above _LEVEL_FULL it
 # reads as a full-height waveform. Tuned so ordinary speech lands mid-range and
@@ -222,16 +222,25 @@ _CURSOR_SLACK = 0.15
 # this is uncertain it is biased to lead.
 
 
-def _pcm_visemes(samples, sr: int = 24000):
+def _pcm_visemes(samples, sr: int = 24000, new_start: int = 0):
     """Slice a PCM block into (level, openness, width) frames, one per 20 ms.
 
-    Returns [] on anything unexpected — the mouth falls back to loudness-only
-    articulation rather than the caller having to handle an error.
+    `new_start` lets `RollingVisemeExtractor` pass prior waveform context so
+    short 480-sample (20 ms) DedicatedAudioWriter chunks still get a full
+    1024-sample formant FFT without returning [].
     """
     try:
         x = np.asarray(samples, dtype=np.float32)
-        if x.size < _VIS_WIN:
+        if x.size == 0:
             return []
+        if new_start <= 0 and x.size < _VIS_WIN:
+            # Pad short standalone blocks on the right so even single 20 ms
+            # chunks emit a valid loudness-gated frame rather than [].
+            pad = np.zeros(_VIS_WIN - x.size, dtype=np.float32)
+            x = np.concatenate([x, pad])
+            emit_end = min(len(samples), x.size)
+        else:
+            emit_end = x.size
         win = np.hanning(_VIS_WIN).astype(np.float32)
         freqs = np.fft.rfftfreq(_VIS_WIN, 1.0 / sr)
         b_f1_lo = (freqs >= 150) & (freqs < 450)     # F1 of close vowels
@@ -240,22 +249,17 @@ def _pcm_visemes(samples, sr: int = 24000):
         b_f2_fr = (freqs >= 1700) & (freqs < 3200)   # F2 of spread vowels
         b_hiss = (freqs >= 3800) & (freqs < 8000)    # fricatives
 
-        # One frame per hop across the *whole* block. Stepping only while a full
-        # window fits stopped 1024 - 480 samples short of the end, so a 200 ms
-        # batch yielded 160 ms of schedule: the mouth ran out of frames before
-        # the audio ran out of sound, and each batch no longer lined up with the
-        # end of the one before it. Losing 20 % of every batch is most of why
-        # the mouth did not track the words.
         out = []
-        for start in range(0, x.size, _VIS_HOP):
-            # The level gates closures, so it is measured over exactly this
-            # 20 ms and never looks ahead. The spectrum needs a longer window
-            # to resolve formants and may be short-filled at the very end.
-            level = _pcm_level(x[start:start + _VIS_HOP])
-            seg = x[start:start + _VIS_WIN]
-            if seg.size < _VIS_WIN:
-                seg = np.concatenate([seg, np.zeros(_VIS_WIN - seg.size,
-                                                    dtype=np.float32)])
+        start_idx = max(0, int(new_start))
+        for start in range(start_idx, emit_end, _VIS_HOP):
+            level = _pcm_level(x[start:min(emit_end, start + _VIS_HOP)])
+            # Prefer a full centered/trailing window ending inside the newly played hop.
+            win_end = min(x.size, start + _VIS_HOP)
+            win_start = win_end - _VIS_WIN
+            if win_start >= 0:
+                seg = x[win_start:win_end]
+            else:
+                seg = np.concatenate([np.zeros(-win_start, dtype=np.float32), x[:win_end]])
             if level <= 0.0:
                 out.append((0.0, 0.0, 0.0))
                 continue
@@ -266,12 +270,7 @@ def _pcm_visemes(samples, sr: int = 24000):
 
             openness = f1h / (f1l + f1h + 1e-6)
             width = (f2f - f2b) / (f2f + f2b + 1e-6)
-            # A wide-open jaw physically cannot purse, so openness damps width.
-            # /a/ has a low enough F2 to read as "rounded" on the bands alone;
-            # letting openness suppress the width term is what keeps an open
-            # vowel from pursing.
             width *= (1.0 - openness) ** 0.8
-            # Fricatives are formed with a nearly closed mouth.
             h = hiss / (f1l + f1h + f2b + f2f + hiss + 1e-6)
             openness *= 1.0 - 0.65 * min(1.0, h * 2.5)
             out.append((level,
@@ -280,6 +279,34 @@ def _pcm_visemes(samples, sr: int = 24000):
         return out
     except Exception:
         return []
+
+
+class RollingVisemeExtractor:
+    """Maintains a tiny tail overlap buffer so 20 ms DedicatedAudioWriter chunks
+    (480 samples @ 24 kHz) always feed a full 1024-sample formant FFT window."""
+
+    def __init__(self, win: int = _VIS_WIN, hop: int = _VIS_HOP) -> None:
+        self._keep = max(0, int(win) - int(hop))
+        self._tail = np.zeros(0, dtype=np.float32)
+        self._turn_id: int | None = None
+
+    def reset(self) -> None:
+        self._tail = np.zeros(0, dtype=np.float32)
+        self._turn_id = None
+
+    def extract(self, pcm, sr: int = 24000, turn_id: int = 0):
+        x = np.asarray(pcm, dtype=np.float32)
+        if x.size == 0:
+            return []
+        if self._turn_id != turn_id:
+            self._tail = np.zeros(0, dtype=np.float32)
+            self._turn_id = turn_id
+        prev_len = self._tail.size
+        combined = np.concatenate([self._tail, x]) if prev_len else x
+        frames = _pcm_visemes(combined, sr=sr, new_start=prev_len)
+        if self._keep > 0:
+            self._tail = combined[-self._keep:].copy() if combined.size > self._keep else combined.copy()
+        return frames
 
 
 def _describe_tools(declarations) -> str:
@@ -331,8 +358,10 @@ def _describe_limits(has_vision: bool, has_mic: bool) -> str:
         out.append("- You have no sight at all in this build.")
     if has_mic:
         out.append(
-            "- You hear nothing while the microphone is muted, and you cannot "
-            "unmute it yourself.")
+            "- You have three honest mic modes: active (mic ON + voice ON), standby (voice muted; "
+            "mic stays ON so you keep hearing and replying in text until 'friday wake up' / "
+            "'wake up friday' / 'unmute'), and muted (hard mic off; zero audio captured and you "
+            "cannot unmute it yourself). Never claim covert eavesdropping.")
     return "\n".join(out)
 
 
@@ -604,6 +633,44 @@ TOOL_DECLARATIONS = [
         },
     },
     {
+        "name": "set_mic_mode",
+        "description": (
+            "Switch F.R.I.D.A.Y.'s voice/mic mode. Use mode='standby' to mute ONLY your "
+            "spoken voice output while keeping the microphone ON (so you still hear everything "
+            "and answer in Activity Log text). Use mode='active' ONLY when transitioning from "
+            "'standby' back to speaking aloud (e.g. 'friday wake up', 'wake up friday', 'unmute'). "
+            "Use mode='muted' for hard microphone off. Never use this to unmute a hard-muted mic."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "mode": {
+                    "type": "STRING",
+                    "description": "Target mode: 'active' (from standby only), 'standby' (voice muted, mic ON), or 'muted' (hard mic off).",
+                },
+            },
+            "required": ["mode"],
+        },
+    },
+    {
+        "name": "briefing_notes",
+        "description": (
+            "Manage explicit, visibly-indicated Briefing Notes mode (always shown on screen "
+            "as BRIEFING ON — never hidden while muted). Reading notes ALWAYS requires fresh "
+            "Master verification via Windows Hello Face/Fingerprint."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": "One of: 'start', 'stop', 'read', 'clear', 'status'.",
+                },
+            },
+            "required": ["action"],
+        },
+    },
+    {
         "name": "undo",
         "description": (
             "Reverse the last change YOU made to this computer — a file you "
@@ -725,6 +792,12 @@ class FridayLive:
         self._intel = None
         self._active_interaction_id = ""
         self._active_tool_results: list[dict] = []
+        self._emotion_tracker = None
+        try:
+            from core.emotional_intelligence import EmotionStateTracker
+            self._emotion_tracker = EmotionStateTracker()
+        except Exception:
+            pass
         if get_intelligence is not None:
             try:
                 self._intel = get_intelligence()
@@ -827,6 +900,30 @@ class FridayLive:
         except Exception:
             pass
 
+    def _apply_emotion_to_ui(self, emo_state: dict) -> None:
+        """Forward detected human emotional state to legacy Qt avatar and WebView2 SSE."""
+        if not isinstance(emo_state, dict):
+            return
+        emo_label = str(emo_state.get("emotion") or "calm")
+        try:
+            _hud = getattr(getattr(self.ui, "_win", None), "hud", None)
+            _av = getattr(_hud, "_avatar", None)
+            if _av is not None and hasattr(_av, "set_emotion"):
+                _av.set_emotion(emo_label)
+        except Exception:
+            pass
+        try:
+            _fw = getattr(getattr(self.ui, "_win", None), "_friday_web", None)
+            if _fw is not None and hasattr(_fw, "push_emotion"):
+                _fw.push_emotion({
+                    "emotion": emo_label,
+                    "tone": emo_state.get("tone", "balanced"),
+                    "intensity": float(emo_state.get("intensity", 0.0) or 0.0),
+                    "expression": dict(emo_state.get("expression") or {}),
+                })
+        except Exception:
+            pass
+
     def _init_custom_wake_async(self) -> None:
         def _boot():
             try:
@@ -837,13 +934,21 @@ class FridayLive:
                 if wake_eng is None:
                     return
                 cfg = resolve_launch_wake_config(CONFIG_FILE)
-                if cfg.get("voice_wake_enabled"):
+                from core.custom_wake import find_vosk_model
+                has_local_model = find_vosk_model("en-IN") is not None or find_vosk_model("en-US") is not None
+                want_wake = bool(cfg.get("voice_wake_enabled")) or has_local_model
+                if want_wake:
+                    phrase = str(cfg.get("wake_phrase") or "friday wake up")
+                    alts = list(cfg.get("wake_alternatives") or ["wake up friday", "hey friday", "utho friday"])
+                    lang = str(cfg.get("wake_language") or ("en-IN" if find_vosk_model("en-IN") else "en-US"))
+                    sens = float(cfg.get("wake_sensitivity", 0.72))
+                    cool = float(cfg.get("wake_cooldown_sec", 2.0))
                     res = wake_eng.configure_atomic(
-                        phrase=str(cfg.get("wake_phrase") or "Hey F.R.I.D.A.Y."),
-                        alternatives=list(cfg.get("wake_alternatives") or []),
-                        language=str(cfg.get("wake_language") or "en-US"),
-                        sensitivity=float(cfg.get("wake_sensitivity", 0.65)),
-                        cooldown_sec=float(cfg.get("wake_cooldown_sec", 2.5)),
+                        phrase=phrase,
+                        alternatives=alts,
+                        language=lang,
+                        sensitivity=sens,
+                        cooldown_sec=cool,
                         enabled=True,
                         load_backend=True,
                     )
@@ -934,7 +1039,7 @@ class FridayLive:
         if self._awake:
             return
         self._awake = True
-        if not self.ui.muted:
+        if getattr(self.ui, "mic_mode", "active") == "active" and not self.ui.muted:
             self.ui.set_state("LISTENING")
         self.ui.write_log(f"SYS: Awake — {reason}.")
 
@@ -1137,6 +1242,16 @@ class FridayLive:
             return
 
         payload_text = text
+        try:
+            from core.emotional_intelligence import format_emotional_cue
+            if self._emotion_tracker is not None and not str(text or "").startswith("["):
+                emo_state = self._emotion_tracker.update(text)
+                self._apply_emotion_to_ui(emo_state)
+                emo_cue = format_emotional_cue(emo_state)
+                if emo_cue:
+                    payload_text = f"{payload_text}\n\n{emo_cue}"
+        except Exception:
+            pass
         if self._intel is not None:
             try:
                 turn = self._intel.prepare_turn(text)
@@ -1150,18 +1265,32 @@ class FridayLive:
             except Exception:
                 pass
 
-        # Multi-file context & multimodal image attachment for user questions
+        # Multi-file context, real document text extraction, learned knowledge RAG,
+        # and multimodal image attachment for BOTH user questions and [FILE_UPLOADED] events.
         parts_list: list = []
         attached = list(getattr(self.ui, "current_files", None) or ([] if not self.ui.current_file else [self.ui.current_file]))
-        if attached and not text.startswith("[FILE_UPLOADED]"):
-            if len(attached) > 1:
-                payload_text += "\n\n[ATTACHED_FILES]: " + ", ".join(attached)
+        mime_map = {
+            ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+            ".webp": "image/webp", ".bmp": "image/bmp", ".gif": "image/gif",
+        }
+        is_upload_event = str(text or "").startswith("[FILE_UPLOADED]")
+        if attached:
+            if not is_upload_event:
+                if len(attached) > 1:
+                    payload_text += "\n\n[ATTACHED_FILES]: " + ", ".join(attached)
+                else:
+                    payload_text += f"\n\n[ATTACHED_FILE]: {attached[0]}"
+                try:
+                    from core.knowledge_store import get_knowledge_store
+                    doc_ctx = get_knowledge_store().build_context_for_paths(
+                        attached, query=text, max_total_chars=6000
+                    )
+                    if doc_ctx:
+                        payload_text += "\n\n" + doc_ctx
+                except Exception:
+                    pass
             primary = Path(attached[-1])
             ext = primary.suffix.lower()
-            mime_map = {
-                ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-                ".webp": "image/webp", ".bmp": "image/bmp", ".gif": "image/gif",
-            }
             if ext in mime_map and primary.is_file():
                 try:
                     allow_img = True
@@ -1171,6 +1300,19 @@ class FridayLive:
                         parts_list.append(types.Part.from_bytes(data=primary.read_bytes(), mime_type=mime_map[ext]))
                 except Exception:
                     pass
+        elif not is_upload_event and not str(text or "").startswith("["):
+            # Retrieve cross-session learned knowledge from previously uploaded files!
+            try:
+                from core.knowledge_store import get_knowledge_store
+                hits = get_knowledge_store().search(text, limit=3, min_score=0.55)
+                if hits:
+                    kb_lines = [
+                        f"- [{h['name']} §{h['chunk_index']}/{h['chunk_count']}] {h['excerpt'][:480]}"
+                        for h in hits
+                    ]
+                    payload_text += "\n\n[LEARNED_DOCUMENT_KNOWLEDGE]\n" + "\n".join(kb_lines)
+            except Exception:
+                pass
 
         parts_list.insert(0, {"text": payload_text})
         self._refresh_ui_suggestions()
@@ -1218,7 +1360,7 @@ class FridayLive:
             self._out_level = 0.0
         if value:
             self.ui.set_state("SPEAKING")
-        elif not self.ui.muted:
+        elif getattr(self.ui, "mic_mode", "active") == "active" and not self.ui.muted:
             self.ui.set_state("LISTENING")
 
     def set_push_to_talk(self, enabled: bool) -> str:
@@ -1597,7 +1739,7 @@ class FridayLive:
                     except Exception:
                         pass
                 print(f"[Memory] 💾 save_memory: {category}/{key} = {value}")
-            if not self.ui.muted:
+            if getattr(self.ui, "mic_mode", "active") == "active" and not self.ui.muted:
                 self.ui.set_state("LISTENING")
             return types.FunctionResponse(
                 id=fc.id, name=name,
@@ -1654,6 +1796,13 @@ class FridayLive:
                     )
                     if _conv_hits and not _conv_hits.startswith("No saved"):
                         result = f"{result}\n\n{_conv_hits}"
+                    try:
+                        from core.knowledge_store import get_knowledge_store
+                        _kb_hits = await asyncio.to_thread(get_knowledge_store().format_for_recall, _q, 4)
+                        if _kb_hits:
+                            result = f"{result}\n\n{_kb_hits}" if result else _kb_hits
+                    except Exception:
+                        pass
 
                 elif name == "recall_conversations":
                     _q = str(args.get("query", "") or "").strip()
@@ -1683,6 +1832,55 @@ class FridayLive:
                         "Continuous screen vision is now ENABLED. Live screen frames are streaming now (sensitive windows auto-shielded)."
                         if want else "Continuous screen vision is now DISABLED."
                     )
+
+                elif name == "set_mic_mode":
+                    want = str(args.get("mode", "standby") or "standby").strip().lower()
+                    cur_mode = getattr(self.ui, "mic_mode", "active")
+                    if want == "active":
+                        if cur_mode == "muted":
+                            result = "Cannot unmute a hard-muted microphone via tool — user must click the mic button."
+                        else:
+                            self.ui.mic_mode = "active"
+                            result = "Voice output unmuted — speaking aloud again."
+                    elif want in ("standby", "muted"):
+                        self.ui.mic_mode = want
+                        result = (
+                            "Voice output muted — microphone stays ON, I'm still listening and replying in text. Say 'friday wake up' or 'unmute' to speak aloud again."
+                            if want == "standby"
+                            else "Microphone hard muted (off). Press the mic button to re-enable."
+                        )
+                    else:
+                        result = f"Unknown mic mode '{want}'. Use 'standby', 'muted', or 'active' (from standby only)."
+
+                elif name == "briefing_notes":
+                    act = str(args.get("action", "status") or "status").strip().lower()
+                    from core.briefing_notes import get_briefing_manager
+                    mgr = get_briefing_manager()
+                    fw = getattr(getattr(self.ui, "_win", None), "_friday_web", None)
+                    if act == "start":
+                        r = mgr.start()
+                        st = mgr.status()
+                        if fw is not None:
+                            fw.push_briefing_status(st["active"], st["note_count"])
+                        result = r["message"]
+                    elif act == "stop":
+                        r = mgr.stop()
+                        st = mgr.status()
+                        if fw is not None:
+                            fw.push_briefing_status(st["active"], st["note_count"])
+                        result = r["message"]
+                    elif act == "clear":
+                        n = mgr.clear()
+                        st = mgr.status()
+                        if fw is not None:
+                            fw.push_briefing_status(st["active"], st["note_count"])
+                        result = f"Cleared {n} briefing note(s)."
+                    elif act == "read":
+                        r = await loop.run_in_executor(None, mgr.read_verified_briefing)
+                        result = r["summary"] if r.get("ok") else f"[BRIEFING_LOCKED] {r.get('error', 'Master Face/Fingerprint verification required.')}"
+                    else:
+                        st = mgr.status()
+                        result = f"Briefing notes mode is {'ON' if st['active'] else 'OFF'} ({st['note_count']} note(s) stored in RAM)."
 
                 elif name == "undo":
                     if str(args.get("action", "")).lower().strip() == "list":
@@ -1838,7 +2036,7 @@ class FridayLive:
             traceback.print_exc()
             self.speak_error(name, e)
 
-        if not self.ui.muted:
+        if getattr(self.ui, "mic_mode", "active") == "active" and not self.ui.muted:
             self.ui.set_state("LISTENING")
 
         _elapsed_ms = (time.perf_counter() - _t0) * 1000.0
@@ -1848,6 +2046,16 @@ class FridayLive:
         except Exception:
             pass
         if self._intel is not None and name not in ("save_memory", "recall_memory", "recall_conversations", "set_screen_watch", "shutdown_friday"):
+            try:
+                _elapsed_ms = (time.perf_counter() - _t0) * 1000.0
+                from core.reasoning_engine import verify_tool_result
+                _chk = verify_tool_result(name, result)
+                from core.realtime_analytics import get_analytics
+                _al = get_analytics().record_tool_call(name, _elapsed_ms, bool(_chk.get("ok") or _chk.get("pending")))
+                if _al is not None:
+                    self.ui.write_log(f"SYS: {_al['message']}")
+            except Exception:
+                pass
             try:
                 _ver = self._intel.record_tool_outcome(
                     name, str(result), params=args, latency_ms=_elapsed_ms
@@ -1962,22 +2170,51 @@ class FridayLive:
         print("[F.R.I.D.A.Y.] 🎤 Mic started")
         loop = asyncio.get_event_loop()
 
+        from core.mic_dsp import MicDSP
+        from memory.config_manager import get_mic_dsp_enabled
+        _mic_dsp = MicDSP(sample_rate=SEND_SAMPLE_RATE, enabled=get_mic_dsp_enabled())
+
+        def _safe_put_audio(payload: dict) -> None:
+            q = self.out_queue
+            if q is None:
+                return
+            try:
+                q.put_nowait(payload)
+            except asyncio.QueueFull:
+                try:
+                    q.get_nowait()
+                    q.put_nowait(payload)
+                except Exception:
+                    pass
+
         def callback(indata, frames, time_info, status):
             if status and getattr(status, "input_overflow", False):
                 self._input_overflows += 1
+            mic_mode = getattr(self.ui, "mic_mode", "muted" if self.ui.muted else "active")
+            if mic_mode == "muted":
+                return  # Hard mic off: zero audio processed or buffered anywhere
+
             with self._speaking_lock:
                 friday_speaking = self._is_speaking
 
-            # ── Custom Local Wake Engine (single audio owner, non-blocking) ──
-            # Runs even if wake_word_enabled sleep gate is active, so 'Hey F.R.I.D.A.Y.' / 'Open F.R.I.D.A.Y.'
-            # can wake & bring up F.R.I.D.A.Y.'s window cleanly!
-            if not self.ui.muted and not friday_speaking:
+            raw_bytes = indata.tobytes()
+
+            # ── Custom Local Wake Engine (RAM-only, runs ONLY in standby/sleep) ──
+            # Keeping Vosk active strictly while asleep/standby avoids CPU load and
+            # false chimes during live conversation while waking instantly on
+            # "friday wake up" / "wake up friday"!
+            in_sleep_or_standby = (mic_mode == "standby") or (self._wake_enabled and not self._awake)
+            if in_sleep_or_standby and not friday_speaking:
                 _cwe = getattr(getattr(self.ui, "_win", None), "_wake_engine", None)
                 if _cwe is not None and _cwe._enabled and not _cwe._paused:
                     try:
-                        _cwe.enqueue_pcm(indata.tobytes())
+                        _cwe.enqueue_pcm(raw_bytes)
                     except Exception:
                         pass
+
+            # In 'standby' (VOICE MUTED), mic stays 100% ON so F.R.I.D.A.Y. still hears
+            # everything and replies in Activity Log text; ONLY speaker output is silenced!
+            # Only hard 'muted' (Shift+Click) stops the microphone capture.
 
             # ── Wake-word gate ───────────────────────────────────────────────
             if self._wake_enabled and not self._awake:
@@ -1986,32 +2223,10 @@ class FridayLive:
                     det.feed(indata)
                 return
 
-            # ── Barge-in ─────────────────────────────────────────────────────
-            # While F.R.I.D.A.Y. talks the mic is not streamed, but it is still worth
-            # listening to locally: if the user starts speaking, cut the answer
-            # short the way a person would stop when interrupted.
-            #
-            # The whole difficulty is echo — on speakers the mic hears F.R.I.D.A.Y..
-            # So the test is not "is the mic loud" but "is the mic louder than
-            # the echo of what we are playing right now", sustained long enough
-            # that a cough or a keystroke cannot trigger it.
             if friday_speaking:
-                # Nothing is streamed while F.R.I.D.A.Y. talks.
-                #
-                # Interrupting by voice used to live here: `EchoGuard` can pick a
-                # user out from under our own echo, and `core/echo.py` still does
-                # that for the tail below. Re-enabling is small — classify each
-                # block here and call interrupt() after `required_blocks` of
-                # agreement — but it depends on the listener's room, so it stays
-                # out until it can be tried on real hardware.
                 return
 
             # ── Echo tail ────────────────────────────────────────────────────
-            # The speaking flag has dropped but the speakers have not finished.
-            # Sending this to the model is how an assistant hears itself, decides
-            # it was addressed, and answers its own last sentence. The microphone
-            # stays OPEN — the guard only drops blocks that are our own voice, so
-            # replying the instant it stops still works.
             if self._tail_active():
                 try:
                     if not self._echo.is_user_speech(
@@ -2024,28 +2239,33 @@ class FridayLive:
                 self._echo.reset()
 
             # ── Push-to-talk ─────────────────────────────────────────────────
-            # When it is on the microphone is closed by default and the chord
-            # opens it, which is the whole point: nothing leaves the machine
-            # unless you are holding the key.
             if self._ptt_enabled and not self._ptt_held:
                 return
 
             if not self.ui.muted and not self._phone_active:
-                data = indata.tobytes()
-                loop.call_soon_threadsafe(
-                    self.out_queue.put_nowait,
-                    {"data": data, "mime_type": "audio/pcm"}
-                )
-                # Feed the live mic level to the HUD so the waveform reacts to
-                # the user's actual voice while listening. Purely cosmetic — any
-                # failure here must never disturb the mic.
                 try:
-                    lvl = _pcm_level(indata)
+                    clean_bytes, speech_active, lvl = _mic_dsp.process(raw_bytes)
+                except Exception:
+                    clean_bytes, speech_active, lvl = raw_bytes, True, _pcm_level(indata)
+
+                # Update waveform meter immediately
+                try:
                     self.ui.set_audio_level(lvl)
                     _win = getattr(self.ui, "_win", None)
                     if _win is not None and hasattr(_win, "push_wake_meter_level"):
                         _win.push_wake_meter_level(lvl)
                 except Exception:
+                    pass
+
+                # ALWAYS stream conditioned audio (including soft-attenuated silence frames)!
+                # Dropping frames broke Gemini Live's server-side VAD end_of_speech detection,
+                # causing replies to stall or never trigger.
+                try:
+                    loop.call_soon_threadsafe(
+                        _safe_put_audio,
+                        {"data": clean_bytes, "mime_type": "audio/pcm"},
+                    )
+                except RuntimeError:
                     pass
 
         try:
@@ -2163,8 +2383,9 @@ class FridayLive:
                     _audio_data = response.data
                     if _audio_data:
                         _tid = self._active_turn_id
-                        if self._interrupted and self._cancelled_turn_id == _tid:
-                            pass  # discard only the cancelled turn
+                        _voice_silenced = getattr(self.ui, "mic_mode", "active") in ("standby", "muted")
+                        if _voice_silenced or (self._interrupted and self._cancelled_turn_id == _tid):
+                            pass  # Speaker-muted (mic still ON) or cancelled turn: drop audio output only
                         else:
                             if self._turn_done_event and self._turn_done_event.is_set():
                                 self._turn_done_event.clear()
@@ -2208,10 +2429,31 @@ class FridayLive:
                                 self._visemes.feed_text(txt)
 
                         if sc.input_transcription and sc.input_transcription.text:
-                            txt = _clean_transcript(sc.input_transcription.text)
+                            from core.mic_dsp import filter_ambient_transcript
+                            txt = filter_ambient_transcript(_clean_transcript(sc.input_transcription.text))
                             if txt:
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
+                                # Instant voice-output unmute when user says wake phrase in standby (mic ON, speaker OFF)
+                                if getattr(self.ui, "mic_mode", "active") == "standby":
+                                    if re.search(
+                                        r"(?i)\b(friday\s+wake\s+up|wake\s+up\s+friday|unmute|speak\s+again|turn\s+on\s+(?:your\s+)?voice|awaz\s+on|awaz\s+chalu|bolna\s+shuru|bolo\s+friday|jago\s+friday|utho\s+friday)\b|बोलो\s*फ्राइडे|आवा[ज़ज]\s*चालू|जागो\s*फ्राइडे|उठो\s*फ्राइडे",
+                                        txt,
+                                    ):
+                                        self.ui.mic_mode = "active"
+                                        self.ui.write_log("SYS: Voice output restored — listening & speaking.")
+                                # If visible consent-based Briefing Notes mode is ON, record short text note in RAM
+                                try:
+                                    from core.briefing_notes import get_briefing_manager
+                                    _bm = get_briefing_manager()
+                                    if _bm.active:
+                                        _bm.record_utterance(txt, speaker="Room")
+                                        _fw = getattr(getattr(self.ui, "_win", None), "_friday_web", None)
+                                        if _fw is not None:
+                                            _st = _bm.status()
+                                            _fw.push_briefing_status(_st["active"], _st["note_count"])
+                                except Exception:
+                                    pass
 
                         if sc.turn_complete:
                             print("[F.R.I.D.A.Y.] ✅ Turn complete")
@@ -2270,12 +2512,13 @@ class FridayLive:
                                         _t = self._intel.prepare_turn(full_in)
                                         self._active_interaction_id = _t.get("interaction_id", "")
                                         self._active_tool_results = []
-                                        from core.audio_features import detect_voice_emotion
-                                        _emo = detect_voice_emotion(text=full_in).get("emotion", "calm")
-                                        _hud = getattr(getattr(self.ui, "_win", None), "hud", None)
-                                        _av = getattr(_hud, "_avatar", None)
-                                        if _av is not None and hasattr(_av, "set_emotion"):
-                                            _av.set_emotion(_emo)
+                                        if self._emotion_tracker is not None:
+                                            _es = self._emotion_tracker.update(full_in)
+                                            self._apply_emotion_to_ui(_es)
+                                        else:
+                                            from core.audio_features import detect_voice_emotion
+                                            _emo = detect_voice_emotion(text=full_in).get("emotion", "calm")
+                                            self._apply_emotion_to_ui({"emotion": _emo, "tone": "balanced", "intensity": 0.6})
                                     except Exception:
                                         pass
                                 if self._dashboard:
@@ -2321,6 +2564,13 @@ class FridayLive:
                                         self._active_tool_results = []
                                     except Exception:
                                         pass
+                                try:
+                                    from core.emotional_intelligence import analyze_emotion
+                                    _out_emo = analyze_emotion(text=full_out)
+                                    if _out_emo.get("emotion") != "calm":
+                                        self._apply_emotion_to_ui(_out_emo)
+                                except Exception:
+                                    pass
                                 if self._dashboard:
                                     asyncio.create_task(self._dashboard.broadcast({
                                         "type": "log", "speaker": "friday",
@@ -2519,6 +2769,7 @@ class FridayLive:
         vis_stop = threading.Event()
 
         def _visual_worker() -> None:
+            rolling = RollingVisemeExtractor()
             while not vis_stop.is_set():
                 try:
                     raw_in, at_wall, tid, sr = vis_q.get(timeout=0.1)
@@ -2528,7 +2779,7 @@ class FridayLive:
                 try:
                     pcm = np.frombuffer(raw_in, dtype=np.int16)
                     hop = _VIS_HOP / sr
-                    frames = _pcm_visemes(pcm, sr=sr)
+                    frames = rolling.extract(pcm, sr=sr, turn_id=tid)
                     if frames:
                         frames = self._visemes.frames(frames, hop)
                         self.ui.push_visemes(frames, hop, at_wall, turn_id=tid)
@@ -2585,6 +2836,13 @@ class FridayLive:
         def _on_summary(metrics) -> None:
             metrics.input_overflows = self._input_overflows
             self._input_overflows = 0
+            try:
+                from core.realtime_analytics import get_analytics
+                alert = get_analytics().record_audio_turn(metrics.summary_dict())
+                if alert is not None:
+                    self.ui.write_log(f"SYS: {alert['message']}")
+            except Exception:
+                pass
             print(metrics.format_summary())
 
         def _on_error(msg: str) -> None:
@@ -2604,10 +2862,12 @@ class FridayLive:
             _open_stream,
             input_rate=RECEIVE_SAMPLE_RATE,
             output_rate=RECEIVE_SAMPLE_RATE,
-            write_frames=480,                  # 20 ms steady cadence @ 24 kHz
-            prime_ms=get_audio_prime_ms(),     # default 120 ms jitter cushion
-            prime_timeout_ms=350.0,
-            rebuffer_ms=100.0,
+            write_frames=960,                  # 40 ms smooth cadence @ 24 kHz (less GIL/driver stutter)
+            prime_ms=get_audio_prime_ms(),     # default 200 ms adaptive jitter cushion
+            prime_timeout_ms=450.0,
+            rebuffer_ms=140.0,
+            adaptive_prime=True,
+            starve_hysteresis_ms=60.0,
             on_played_batch=_enqueue_visual,
             on_speaking_change=self.set_speaking,
             on_turn_summary=_on_summary,

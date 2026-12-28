@@ -87,9 +87,23 @@ class Upgrades31To63Tests(unittest.TestCase):
     def test_34_iot_hub_and_confirmation_gate(self):
         from core.iot_hub import IoTHub
 
-        hub = IoTHub(store_path=self.tmp / "iot.json")
-        devs = hub.list_devices()
-        self.assertGreaterEqual(len(devs), 4)
+        class _FakeResp:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+
+        hub = IoTHub(store_path=self.tmp / "iot.json", http_opener=lambda req, timeout=5.0: _FakeResp())
+        # Honest contract: zero fake default devices before user registers a real transport.
+        self.assertEqual(hub.list_devices(), [])
+        self.assertFalse(hub.hub_status()["configured"])
+        self.assertEqual(hub.control_device("Office Light", "brightness", 65)["status"], "not_configured")
+
+        # Register real webhook-backed devices and verify control + lock gate + scene.
+        hub.register_device("office_light", "Office Light", device_type="light", webhook_url="http://192.168.1.50/light")
+        hub.register_device("desk_plug", "Desk Plug", device_type="plug", webhook_url="http://192.168.1.51/plug")
+        hub.register_device("front_door_lock", "Front Door Lock", device_type="lock", webhook_url="http://192.168.1.52/lock", sensitive=True)
+        self.assertEqual(len(hub.list_devices()), 3)
+
         res = hub.control_device("Office Light", "brightness", 65)
         self.assertTrue(res["ok"])
         self.assertEqual(res["state"]["brightness"], 65)

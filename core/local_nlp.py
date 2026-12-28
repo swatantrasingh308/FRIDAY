@@ -226,10 +226,20 @@ def analyze_nuance(text: str) -> dict[str, Any]:
     if re.search(r"(?i)\b(vs|versus|compare|better than|difference between)\b", low):
         modifiers.append("comparative")
 
-    if frustration >= 0.4:
-        tone_hint = "calm_diagnostic"
+    if re.search(r"\b(?:sad|lonely|upset|hurt|depressed|mood off|dukhi|udaas|akela|rona)\b|दुखी|उदास|अकेला", low):
+        tone_hint = "gentle_comforting"
+    elif re.search(r"\b(?:tired|exhausted|sleepy|headache|sick|fever|thak|neend|bukhar)\b|थक|नींद|बुखार", low):
+        tone_hint = "soft_caring"
+    elif re.search(r"\b(?:worried|anxious|nervous|scared|tension|ghabra|chinta|darr)\b|डर|घबरा|चिंता|टेंशन", low):
+        tone_hint = "reassuring_steady"
+    elif frustration >= 0.4:
+        tone_hint = "empathetic_concise"
     elif urgency >= 0.5:
         tone_hint = "rapid_direct"
+    elif re.search(r"\b(?:joke|funny|bored|masti|mazak|chutkula)\b|मज़ाक|बोर", low):
+        tone_hint = "playful_light"
+    elif valence >= 0.5 and pos_hits >= 1:
+        tone_hint = "warm_celebratory"
     elif politeness >= 0.4 and uncertainty >= 0.4:
         tone_hint = "reassuring_clear"
     else:
@@ -248,3 +258,62 @@ def analyze_nuance(text: str) -> dict[str, Any]:
         "modifiers": modifiers,
         "tone_hint": tone_hint,
     }
+
+
+# ── Multilingual Hindi / Hinglish / English Cross-Lingual Helpers (Pillar 4) ──
+
+_BILINGUAL_CANON: dict[str, str] = {
+    "mera": "my", "meri": "my", "mere": "my", "hamara": "our",
+    "plan": "plan", "plaan": "plan", "yojana": "plan", "yojna": "plan",
+    "madad": "help", "sahayata": "help", "kholo": "open", "kholna": "open",
+    "band": "close", "karo": "do", "batao": "tell", "samjhao": "explain",
+    "yaad": "remember", "smaran": "remember", "samay": "time", "waqt": "time",
+    "mausam": "weather", "file": "file", "fail": "file", "dastavez": "document",
+    "awaaz": "voice", "awaz": "voice", "shant": "calm", "ruko": "wait",
+    "bada": "large", "chhota": "small", "salah": "advice", "rananiti": "strategy",
+}
+
+
+def transliterate_devanagari(text: str) -> str:
+    """Deterministically transliterate Devanagari Hindi to Latin phonetic text
+    reusing `core.viseme`'s battle-tested mapper when present."""
+    raw = str(text or "")
+    if not re.search(r"[\u0900-\u097F]", raw):
+        return raw
+    try:
+        from core.viseme import _transliterate_devanagari
+        return _transliterate_devanagari(raw)
+    except Exception:
+        return raw
+
+
+def cross_lingual_tokens(text: str) -> list[str]:
+    """Normalize English, Hinglish, and Hindi Devanagari into shared search tokens
+    so 'मेरा प्लान' matches 'mera plan' and 'my plan'."""
+    raw = str(text or "")
+    trans = transliterate_devanagari(raw)
+    base_toks = tokenize(trans)
+    out: list[str] = []
+    for tok in base_toks:
+        out.append(tok)
+        canon = _BILINGUAL_CANON.get(tok)
+        if canon and canon != tok:
+            out.append(canon)
+        # Phonetic light fold for Devanagari long vowels (e.g. 'plaan' / 'plan', 'my' / 'mera')
+        folded = re.sub(r"([aeiou])\1+", r"\1", tok)
+        if folded != tok and len(folded) >= 2:
+            out.append(folded)
+            if folded in _BILINGUAL_CANON:
+                out.append(_BILINGUAL_CANON[folded])
+    return list(dict.fromkeys(out))
+
+
+def cross_lingual_similarity(query: str, candidate: str) -> float:
+    qt = set(cross_lingual_tokens(query))
+    ct = set(cross_lingual_tokens(candidate))
+    if not qt or not ct:
+        return 0.0
+    ov = len(qt & ct)
+    if not ov:
+        return 0.0
+    return (2.0 * ov) / (len(qt) + len(ct))

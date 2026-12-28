@@ -264,12 +264,12 @@ def get_turn_tuning() -> dict:
             return default
 
     return {
-        "enabled":    bool(cfg.get("enabled", False)),
-        "silence_ms": _int("silence_ms", 550, 200, 3000),
-        "prefix_ms":  _int("prefix_ms", 150, 0, 1000),
-        # "high" = quicker to decide speech has ended.
-        "end_sensitivity":   str(cfg.get("end_sensitivity", "high")).lower(),
-        "start_sensitivity": str(cfg.get("start_sensitivity", "default")).lower(),
+        "enabled":    bool(cfg.get("enabled", True)),
+        "silence_ms": _int("silence_ms", 650, 200, 3000),
+        "prefix_ms":  _int("prefix_ms", 180, 0, 1000),
+        # "default" avoids clipping brief pauses mid-sentence while staying snappy.
+        "end_sensitivity":   str(cfg.get("end_sensitivity", "default")).lower(),
+        "start_sensitivity": str(cfg.get("start_sensitivity", "high")).lower(),
     }
 
 
@@ -607,12 +607,17 @@ def get_audio_writer_mode() -> str:
 
 
 def get_audio_prime_ms() -> float:
-    """Initial jitter-reserve priming in ms before starting a reply (0, 80, 120, 160)."""
+    """Initial jitter-reserve priming in ms before starting a reply (default 200 ms, adaptive)."""
     try:
-        v = float(load_api_keys().get("audio_prime_ms", 120.0))
+        v = float(load_api_keys().get("audio_prime_ms", 200.0))
         return max(0.0, min(400.0, v))
     except Exception:
-        return 120.0
+        return 200.0
+
+
+def get_mic_dsp_enabled() -> bool:
+    """Enable 80 Hz high-pass, adaptive noise gate, and soft AGC on microphone input."""
+    return bool(load_api_keys().get("mic_dsp_enabled", True))
 
 
 def save_allow_taskbar_mouse_control(enabled: bool) -> None:
