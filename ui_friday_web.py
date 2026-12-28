@@ -286,7 +286,12 @@ class _FridayHTTPServer:
             def do_GET(self) -> None:  # noqa: N802
                 req_path = urlparse(self.path or "/").path
                 if req_path == "/api/health":
-                    self._send_json(200, {"ok": True, "host": True, "assistant": "F.R.I.D.A.Y."})
+                    self._send_json(200, {
+                        "ok": True,
+                        "host": True,
+                        "assistant": "F.R.I.D.A.Y.",
+                        "server_time": time.time(),
+                    })
                     return
                 if req_path == "/api/events":
                     self.send_response(200)
@@ -297,7 +302,8 @@ class _FridayHTTPServer:
                     self.end_headers()
                     q = bridge_ref._hub.subscribe()
                     try:
-                        self.wfile.write(b": connected\n\n")
+                        sync = json.dumps({"type": "sync", "server_time": time.time()})
+                        self.wfile.write(f"data: {sync}\n\n".encode("utf-8"))
                         self.wfile.flush()
                         while True:
                             try:
@@ -305,7 +311,8 @@ class _FridayHTTPServer:
                                 self.wfile.write(msg.encode("utf-8"))
                                 self.wfile.flush()
                             except queue.Empty:
-                                self.wfile.write(b": keepalive\n\n")
+                                ka = json.dumps({"type": "sync", "server_time": time.time()})
+                                self.wfile.write(f": keepalive\ndata: {ka}\n\n".encode("utf-8"))
                                 self.wfile.flush()
                     except Exception:
                         pass
@@ -541,35 +548,54 @@ class FridayWebView(QWidget):
         })
 
     def push_viseme_batch(self, frames, hop: float, at: float, turn_id: int = 0) -> None:
-        """Forward full (level, openness, width) viseme schedule + origin timestamp over SSE."""
+        """Forward complete (level, openness, width) viseme schedule over SSE without truncation.
+
+        `width` from both `core/viseme.py` and `_pcm_visemes` is centered in [-1, +1]
+        (negative for rounded O/U, positive for spread E/I). Preserve that sign so
+        neutral speech never gets stuck pursing.
+        """
         if not frames:
             return
         try:
+            step = max(0.02, float(hop))
+            origin = float(at)
             packed = []
-            for fr in frames[:32]:
+            for fr in frames:
                 if isinstance(fr, (list, tuple)) and len(fr) >= 3:
-                    level, openness, width = float(fr[0]), float(fr[1]), float(fr[2])
+                    level, openness, raw_width = float(fr[0]), float(fr[1]), float(fr[2])
                 elif isinstance(fr, (list, tuple)) and len(fr) == 1:
                     level = openness = float(fr[0])
-                    width = 0.0
+                    raw_width = 0.0
                 else:
                     level = openness = float(fr)
-                    width = 0.0
+                    raw_width = 0.0
+                lvl = max(0.0, min(1.0, level))
+                opn = max(0.0, min(1.0, openness))
+                w = max(-1.0, min(1.0, raw_width))
+                # Negative width represents rounded O/U; wide-open jaw physically limits pursing.
+                rnd = max(0.0, min(1.0, -w * 1.15)) * max(0.0, 1.0 - opn * 0.55)
+                # Detect bilabial M/B/P style closure when voiced energy is present but lips are shut.
+                closure = 1.0 if (lvl > 0.06 and opn < 0.035) else 0.0
                 packed.append({
-                    "open": max(0.0, min(1.0, openness)),
-                    "width": max(-0.5, min(0.5, width - 0.5)),
-                    "round": max(0.0, min(1.0, max(0.0, 0.55 - width) * 1.4)),
-                    "energy": max(0.0, min(1.0, level)),
+                    "open": opn,
+                    "width": max(-0.5, min(0.5, w * 0.5)),
+                    "round": rnd,
+                    "energy": lvl,
+                    "closure": closure,
                 })
             if not packed:
                 return
-            self._hub.publish({
-                "type": "viseme",
-                "turn_id": int(turn_id),
-                "at": float(at),
-                "frames": packed,
-                "hop": max(0.02, float(hop)),
-            })
+            chunk_size = 64
+            now_wall = time.time()
+            for offset in range(0, len(packed), chunk_size):
+                self._hub.publish({
+                    "type": "viseme",
+                    "turn_id": int(turn_id),
+                    "at": origin + offset * step,
+                    "server_time": now_wall,
+                    "frames": packed[offset:offset + chunk_size],
+                    "hop": step,
+                })
         except Exception:
             pass
 

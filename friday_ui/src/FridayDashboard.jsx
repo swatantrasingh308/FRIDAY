@@ -1,8 +1,7 @@
 import React,{useRef,useState,useEffect,useCallback} from 'react';
 import Header from './components/Header.jsx';
 import ControlSidebar from './components/ControlSidebar.jsx';
-import HologramAvatar from './components/HologramAvatar.jsx';
-import HudRings from './components/HudRings.jsx';
+import BodyStage from './components/BodyStage.jsx';
 import VoiceVisualizer from './components/VoiceVisualizer.jsx';
 import ActivityLog from './components/ActivityLog.jsx';
 import FileUpload from './components/FileUpload.jsx';
@@ -11,7 +10,7 @@ import SettingsDialog from './components/SettingsDialog.jsx';
 import {SpeechEngine} from './engine/SpeechEngine.js';
 import {demoCommand} from './engine/demoCommands.js';
 const STORAGE_KEY='friday_ui_display_prefs_v1';
-const defaults={voiceName:'',lang:'en-IN',rate:1,pitch:1,hud:true,particles:true,hologram:true,scan:true,lightIntensity:1,reduceMotion:false};
+const defaults={voiceName:'',lang:'en-IN',rate:1,pitch:1,hud:true,particles:true,hologram:true,scan:true,lightIntensity:1,reduceMotion:false,avatarView:'holo'};
 function loadPrefs(){
  try{const raw=localStorage.getItem(STORAGE_KEY);const parsed=raw?JSON.parse(raw):{};return {...defaults,...parsed,reduceMotion:parsed.reduceMotion??window.matchMedia('(prefers-reduced-motion: reduce)').matches};}
  catch{return {...defaults,reduceMotion:window.matchMedia('(prefers-reduced-motion: reduce)').matches};}
@@ -39,11 +38,17 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
   const instance=new SpeechEngine(setMode,msg=>log('SYS',msg));
   engine.current=instance;
   // This API also accepts a custom backend's timed viseme events.
-  const api={speak:(text,opts={})=>instance.speak(text,{...latest.current.settings,...opts}),playAudio:(...args)=>instance.playAudio(...args),beginExternal:()=>instance.beginExternal(),pushViseme:(...args)=>instance.pushViseme(...args),pushShape:(...args)=>instance.pushShape?.(...args),setInputLevel:(lvl)=>instance.setInputLevel?.(lvl),stop:()=>instance.stop(),log,frame:instance.frame};
+  const api={speak:(text,opts={})=>instance.speak(text,{...latest.current.settings,...opts}),playAudio:(...args)=>instance.playAudio(...args),beginExternal:()=>instance.beginExternal(),pushViseme:(...args)=>instance.pushViseme(...args),pushShape:(...args)=>instance.pushShape?.(...args),enqueueVisemeBatch:(msg)=>instance.enqueueVisemeBatch?.(msg),updateClockProbe:(s,t0,t1)=>instance.updateClockProbe?.(s,t0,t1),updateClockOneWay:(s,now)=>instance.updateClockOneWay?.(s,now),clearVisemes:()=>instance.clearVisemes?.(),setInputLevel:(lvl)=>instance.setInputLevel?.(lvl),stop:()=>instance.stop(),log,frame:instance.frame};
   onReady?.(api);
   function reply(e){const detail=e.detail||{};if(detail.text)log('F.R.I.D.A.Y.',detail.text);if(detail.audioUrl)instance.playAudio(detail.audioUrl,detail.visemes);else if(detail.text)api.speak(detail.text);}
   function hostLog(e){const d=e.detail||{};if(d.text)log(d.role||'SYS',d.text);}
-  function hostState(e){const st=String(e.detail?.state||'').toLowerCase();setMic(st==='listening'||st==='active'||st==='wake');if(st==='thinking'||st==='processing'){setBusy(true);}else{setBusy(false);}if(st==='idle'||st==='sleeping'||st==='muted'||st==='standby'){instance.stop();}}
+  function hostState(e){
+   const st=String(e.detail?.state||'').toLowerCase();
+   setMic(['listening','active','wake'].includes(st));
+   setBusy(st==='thinking'||st==='processing');
+   const externalDone=instance.frame.mode==='external' && ['listening','thinking','processing'].includes(st);
+   if(externalDone || ['idle','sleeping','muted','standby'].includes(st))instance.stop();
+  }
   function hostLevel(e){instance.setInputLevel?.(e.detail?.level??0);}
   function viseme(e){const d=e.detail||{};if(d.end)instance.stop();else instance.pushViseme(d.viseme,d.energy,d.durationMs);}
   window.addEventListener('friday:reply',reply);window.addEventListener('friday:log',hostLog);window.addEventListener('friday:state',hostState);window.addEventListener('friday:audioLevel',hostLevel);window.addEventListener('friday:viseme',viseme);
@@ -116,7 +121,7 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
   <div className="dashboard">
    <ControlSidebar onAction={action} settings={settings} mic={mic} online={online} connected={Boolean(onCommand)}/>
    <section className="center-stage" aria-label="F.R.I.D.A.Y. avatar">
-    <div className="art-stage"><HologramAvatar engine={engine} enabled={settings.hologram} scan={settings.scan} reduceMotion={settings.reduceMotion} lightIntensity={settings.lightIntensity??1}/><HudRings engine={engine} enabled={settings.hud} particles={settings.particles??true} reduceMotion={settings.reduceMotion} lightIntensity={settings.lightIntensity??1}/></div>
+    <BodyStage engine={engine} mic={mic} busy={busy} settings={settings} setSettings={setSettings}/>
     <VoiceVisualizer engine={engine} mode={mode} mic={mic} busy={busy} reduceMotion={settings.reduceMotion}/>
    </section>
    <aside className="right-column">

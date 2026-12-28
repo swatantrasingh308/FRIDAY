@@ -1,4 +1,5 @@
 import { VISEMES, clamp, smooth, visemeForChar, normalizeTrack, sampleTrack } from './visemes.js';
+import { ClockSync, VisemeQueue } from './visemeClock.js';
 
 // Asymmetric envelope tuned to spec: ~35 ms attack (speed ~28), ~80 ms release (speed ~12.5).
 const ATTACK_SPEED = 28.0;
@@ -7,25 +8,29 @@ const NOISE_GATE = 0.014;
 
 // Own one instance for the dashboard.
 // Timing hierarchy:
-//   1. Real timed visemes (playAudio with track, or native pushViseme/pushShape)
-//   2. Measured assistant audio energy (Web Audio RMS — jaw open only, no fake sine width/round)
+//   1. Real timed visemes via rAF-polled calibrated ring buffer (VisemeQueue)
+//   2. Measured assistant audio energy (Web Audio RMS — jaw open only)
 //   3. Browser SpeechSynthesis boundary fallback (approximate)
 export class SpeechEngine {
   constructor(onState = () => {}, onError = () => {}) {
     this.onState = onState;
     this.onError = onError;
+    this.clock = new ClockSync();
+    this.visemeQueue = new VisemeQueue(1024);
     this.frame = {
       open: 0,
       width: 0,
       round: 0,
       energy: 0,
+      closure: 0,
+      viseme: null,
       inputLevel: 0,
       measuredLevel: 0,
       hasMeasuredLevel: false,
       speaking: false,
       mode: 'idle',
     };
-    this.target = { ...VISEMES.REST, energy: 0 };
+    this.target = { ...VISEMES.REST, energy: 0, viseme: null };
     this.token = 0;
     this.last = performance.now();
     this.externalUntil = 0;
@@ -44,7 +49,38 @@ export class SpeechEngine {
 
   setViseme(v, energy) {
     const shape = VISEMES[v] || VISEMES.REST;
-    this.target = { ...shape, energy: clamp(energy ?? shape.open * 0.85) };
+    this.target = {
+      ...shape,
+      closure: shape.closure ?? 0,
+      viseme: v === 'REST' ? null : v,
+      energy: clamp(energy ?? shape.open * 0.85),
+    };
+  }
+
+  updateClockProbe(serverTimeSec, t0LocalMs, t1LocalMs) {
+    return this.clock.updateFromProbe(serverTimeSec, t0LocalMs, t1LocalMs);
+  }
+
+  updateClockOneWay(serverTimeSec, localNowMs = performance.now()) {
+    return this.clock.updateOneWay(serverTimeSec, localNowMs);
+  }
+
+  enqueueVisemeBatch(msg) {
+    if (!msg?.frames?.length) return 0;
+    const now = performance.now();
+    if (Number.isFinite(msg.server_time) && msg.server_time > 0) {
+      this.clock.updateOneWay(msg.server_time, now);
+    }
+    const added = this.visemeQueue.enqueueBatch(msg, this.clock, now);
+    if (added > 0 && this.frame.mode !== 'external') {
+      this.externalToken = this.token;
+      this.setState('external');
+    }
+    return added;
+  }
+
+  clearVisemes() {
+    this.visemeQueue.clear();
   }
 
   setInputLevel(level) {
@@ -91,22 +127,40 @@ export class SpeechEngine {
         this.target = { open: gated * 0.88, width: 0, round: 0, energy: gated };
       }
     } else if (this.frame.mode === 'external') {
-      // Individual viseme expiry settles lips to REST without ending the whole utterance.
-      if (this.externalUntil && now > this.externalUntil) {
+      // Sample the calibrated ring buffer directly inside rAF (zero setTimeout bursts).
+      const queued = this.visemeQueue.sample(now);
+      if (queued) {
+        this.target = {
+          open: queued.open,
+          width: queued.width,
+          round: queued.round,
+          closure: queued.closure ?? 0,
+          viseme: queued.viseme ?? null,
+          energy: queued.energy,
+        };
+        this.frame.measuredLevel = queued.energy;
+        this.frame.hasMeasuredLevel = true;
+        this.externalUntil = now + Math.max(90, this.visemeQueue.lastHopMs * 2.4);
+      } else if (this.externalUntil && now > this.externalUntil && this.visemeQueue.size === 0) {
+        // Individual viseme expiry settles lips to REST without ending the whole utterance.
         this.setViseme('REST', 0);
         this.frame.measuredLevel = 0;
       }
     }
 
-    // Asymmetric attack/release smoothing
-    for (const k of ['open', 'width', 'round', 'energy']) {
-      const cur = this.frame[k];
-      const tgt = this.target[k];
+    // Asymmetric attack/release smoothing with crisp closure clamping for M/B/P.
+    for (const k of ['open', 'width', 'round', 'energy', 'closure']) {
+      const cur = this.frame[k] || 0;
+      const tgt = this.target[k] || 0;
       const rising = Math.abs(tgt) > Math.abs(cur);
-      const speed = k === 'energy' ? (rising ? ATTACK_SPEED : RELEASE_SPEED) : (rising ? 26 : 16);
+      const speed =
+        k === 'closure' ? (rising ? 38 : 24) :
+        k === 'energy' ? (rising ? ATTACK_SPEED : RELEASE_SPEED) :
+        (rising ? 26 : 16);
       this.frame[k] = smooth(cur, tgt, dt, speed);
       if (Math.abs(this.frame[k]) < 0.001 && tgt === 0) this.frame[k] = 0;
     }
+    this.frame.viseme = this.target.viseme ?? null;
     this.raf = requestAnimationFrame(this.tick);
   }
 
@@ -237,14 +291,17 @@ export class SpeechEngine {
     this.externalUntil = performance.now() + Math.max(40, durationMs);
   }
 
-  pushShape(open = 0, width = 0, round = 0, energy = 0, durationMs = 180, utteranceToken = null) {
+  pushShape(open = 0, width = 0, round = 0, energy = 0, durationMs = 180, utteranceToken = null, closure = 0) {
     if (utteranceToken !== null && utteranceToken !== this.externalToken) return;
     if (this.frame.mode !== 'external') this.beginExternal();
     const e = clamp(energy, 0, 1);
+    const op = clamp(open, 0, 1);
     this.target = {
-      open: clamp(open, 0, 1),
+      open: op,
       width: clamp(width, -0.5, 0.5),
       round: clamp(round, 0, 1),
+      closure: clamp(closure || (e > 0.06 && op < 0.035 ? 1 : 0), 0, 1),
+      viseme: null,
       energy: e,
     };
     this.frame.measuredLevel = e;
@@ -253,6 +310,7 @@ export class SpeechEngine {
   }
 
   finish() {
+    this.visemeQueue.clear();
     this.setViseme('REST', 0);
     this.frame.measuredLevel = 0;
     this.externalUntil = 0;

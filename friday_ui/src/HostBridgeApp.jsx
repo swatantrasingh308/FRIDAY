@@ -11,93 +11,91 @@ import FridayDashboard from './FridayDashboard.jsx';
  */
 export default function HostBridgeApp() {
   const apiRef = useRef(null);
-  const visemeTimersRef = useRef([]);
-  const activeTurnRef = useRef(null);
   const [hostConnected, setHostConnected] = useState(false);
 
-  const clearVisemeTimers = useCallback(() => {
-    for (const id of visemeTimersRef.current) clearTimeout(id);
-    visemeTimersRef.current = [];
-    activeTurnRef.current = null;
+  const clearVisemes = useCallback(() => {
+    apiRef.current?.clearVisemes?.();
   }, []);
 
   useEffect(() => {
     let closed = false;
     let es = null;
     let reconnectTimer = null;
+    let probeTimer = null;
     let retryMs = 800;
+
+    async function probeClock() {
+      if (closed) return null;
+      const t0 = performance.now();
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      const t1 = performance.now();
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (data?.server_time) {
+        apiRef.current?.updateClockProbe?.(data.server_time, t0, t1);
+      }
+      return data;
+    }
 
     async function connect() {
       if (closed) return;
       try {
-        const res = await fetch('/api/health', { cache: 'no-store' });
-        if (!res.ok) return;
-        const data = await res.json();
+        const data = await probeClock();
         if (!data?.host || closed) return;
         setHostConnected(true);
         retryMs = 800;
+
+        // Refresh Python↔WebView2 clock offset periodically without impacting SSE.
+        if (!probeTimer) {
+          probeTimer = setInterval(() => {
+            probeClock().catch(() => {});
+          }, 15000);
+        }
 
         es = new EventSource('/api/events');
         es.onopen = () => {
           if (!closed) {
             setHostConnected(true);
             retryMs = 800;
+            probeClock().catch(() => {});
           }
         };
         es.onmessage = (ev) => {
           try {
             const msg = JSON.parse(ev.data);
             if (!msg?.type) return;
-            if (msg.type === 'log') {
+            if (msg.type === 'sync') {
+              if (Number.isFinite(msg.server_time)) {
+                apiRef.current?.updateClockOneWay?.(msg.server_time, performance.now());
+              }
+            } else if (msg.type === 'log') {
               window.dispatchEvent(new CustomEvent('friday:log', { detail: { role: msg.role || 'SYS', text: msg.text || '' } }));
             } else if (msg.type === 'state') {
               const st = String(msg.state || 'idle').toLowerCase();
-              if (st === 'idle' || st === 'sleeping' || st === 'muted' || st === 'standby') {
-                clearVisemeTimers();
+              // The native writer emits LISTENING at the end of playback.
+              // Flush queued mouth frames without sending a Stop to the host.
+              if (['idle', 'sleeping', 'muted', 'standby', 'listening', 'thinking', 'processing'].includes(st)) {
+                clearVisemes();
               }
               window.dispatchEvent(new CustomEvent('friday:state', { detail: { state: st } }));
             } else if (msg.type === 'audioLevel') {
               window.dispatchEvent(new CustomEvent('friday:audioLevel', { detail: { level: msg.level ?? 0 } }));
             } else if (msg.type === 'viseme') {
               if (msg.end) {
-                clearVisemeTimers();
+                clearVisemes();
                 apiRef.current?.stop?.();
               } else if (Array.isArray(msg.frames) && msg.frames.length > 0) {
-                // Keep pending future visemes for the SAME turn; only clear on a new turn or cancel!
-                const msgTurn = msg.turn_id ?? 0;
-                if (activeTurnRef.current !== null && msgTurn !== activeTurnRef.current) {
-                  clearVisemeTimers();
-                }
-                activeTurnRef.current = msgTurn;
-                const hopMs = Math.max(20, Number(msg.hop || 0.04) * 1000);
-                const nowMs = Date.now();
-                const originMs = Number.isFinite(msg.at) && msg.at > 0 ? msg.at * 1000 : nowMs;
-                msg.frames.forEach((fr, idx) => {
-                  const targetMs = originMs + idx * hopMs;
-                  const delayMs = Math.max(0, Math.round(targetMs - nowMs));
-                  const timerId = setTimeout(() => {
-                    if (activeTurnRef.current !== msgTurn) return;
-                    apiRef.current?.pushShape?.(
-                      fr.open ?? 0,
-                      fr.width ?? 0,
-                      fr.round ?? 0,
-                      fr.energy ?? 0,
-                      Math.max(80, hopMs * 2.2)
-                    );
-                  }, delayMs);
-                  visemeTimersRef.current.push(timerId);
-                });
-                // Prune finished timer IDs so the array stays small on long responses
-                if (visemeTimersRef.current.length > 160) {
-                  visemeTimersRef.current = visemeTimersRef.current.slice(-120);
-                }
+                // Calibrated rAF-polled ring buffer queue: zero setTimeout burst/drift!
+                apiRef.current?.enqueueVisemeBatch?.(msg);
               } else if (msg.shape) {
                 apiRef.current?.pushShape?.(
                   msg.open ?? 0,
                   msg.width ?? 0,
                   msg.round ?? 0,
                   msg.energy ?? 0,
-                  msg.durationMs ?? 180
+                  msg.durationMs ?? 180,
+                  null,
+                  msg.closure ?? 0
                 );
               } else {
                 apiRef.current?.pushViseme?.(msg.viseme ?? 'REST', msg.energy ?? 0, msg.durationMs ?? 160);
@@ -127,11 +125,12 @@ export default function HostBridgeApp() {
     connect();
     return () => {
       closed = true;
-      clearVisemeTimers();
+      clearVisemes();
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (probeTimer) clearInterval(probeTimer);
       try { es?.close(); } catch {}
     };
-  }, [clearVisemeTimers]);
+  }, [clearVisemes]);
 
   const handleReady = useCallback((api) => {
     apiRef.current = api;
@@ -214,13 +213,13 @@ export default function HostBridgeApp() {
   }, []);
 
   const handleStop = useCallback(() => {
-    clearVisemeTimers();
+    clearVisemes();
     fetch('/api/action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ key: 'stop' }),
     }).catch(() => {});
-  }, [clearVisemeTimers]);
+  }, [clearVisemes]);
 
   return (
     <FridayDashboard
