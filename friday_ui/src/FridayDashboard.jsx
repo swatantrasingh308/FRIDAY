@@ -55,7 +55,10 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
  const say=useCallback((text)=>{log('F.R.I.D.A.Y.',text);engine.current?.speak(text,latest.current.settings);},[log]);
  const submit=useCallback(async(text)=>{
   if(!text?.trim())return;
-  stop();log('YOU',text);const controller=new AbortController();abort.current=controller;setBusy(true);
+  // Separate local UI reset from host cancellation: idle Submit must NOT send Stop
+  // (which previously discarded the next reply's first 48,000 bytes on the backend).
+  abort.current?.abort();abort.current=null;engine.current?.stop();stopMic();
+  log('YOU',text);const controller=new AbortController();abort.current=controller;setBusy(true);
   const state=latest.current;
   try{
    const handler=state.onCommand||demoCommand;
@@ -69,7 +72,7 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
    }
   }catch(e){if(!controller.signal.aborted)log('SYS','Command failed: '+e.message);}
   finally{if(abort.current===controller){abort.current=null;setBusy(false);}}
- },[log,say,stop]);
+ },[log,say,stopMic]);
  const toggleMic=useCallback(()=>{
   if(recognizer.current){stopMic();return;}
   const R=window.SpeechRecognition||window.webkitSpeechRecognition;

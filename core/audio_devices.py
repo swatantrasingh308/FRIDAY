@@ -419,3 +419,29 @@ def resolve(name: str, kind: str):
     except Exception as e:
         print(f"[Audio] resolve({kind}) failed: {e} — using system default")
         return None
+
+
+def resolve_info(name: str, kind: str) -> dict:
+    """Resolve a device name and return diagnostics without probing an active stream."""
+    idx = resolve(name, kind)
+    info = {
+        "index": idx,
+        "host_api": _chosen_api.get(kind) or "default",
+        "default_samplerate": _RATES.get(kind, 24000),
+        "fallback": bool((name or "").strip() and idx is None),
+    }
+    try:
+        import sounddevice as sd
+        actual_idx = idx
+        if actual_idx is None:
+            pair = sd.default.device
+            actual_idx = pair[0] if kind == "input" else pair[1]
+        if actual_idx is not None and actual_idx >= 0:
+            dev = sd.query_devices(actual_idx)
+            apis = list(sd.query_hostapis())
+            if 0 <= dev.get("hostapi", -1) < len(apis):
+                info["host_api"] = apis[dev["hostapi"]].get("name", info["host_api"])
+            info["default_samplerate"] = int(round(dev.get("default_samplerate", info["default_samplerate"])))
+    except Exception:
+        pass
+    return info

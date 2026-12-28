@@ -79,6 +79,7 @@ from actions.background_monitor import (
 from memory.config_manager     import (
     AVAILABLE_VOICES,
     get_active_voice_profile,
+    get_audio_prime_ms, get_audio_writer_mode,
     get_brief_enabled, get_continuous_screen_allowed, get_media_resolution, get_offline_mode,
     get_proactive_audio_enabled, get_push_to_talk_enabled, get_thinking_enabled,
     get_translation_target, get_turn_tuning, get_voice,
@@ -99,6 +100,7 @@ from core.plugin_loader        import discover_plugins
 from core                      import undo as undo_stack
 from core                      import confirm as confirm_gate
 from core                      import audio_devices
+from core.audio_playback       import DedicatedAudioWriter
 from core.action_loader        import discover_actions
 from core.echo                 import EchoGuard
 from core.viseme               import VisemeStream
@@ -704,6 +706,13 @@ class FridayLive:
         # handed to the device far faster than they play, so "now" ran the lips
         # ahead of the words and cut every schedule short. 0 = nothing playing.
         self._play_cursor          = 0.0
+        self._conn_gen             = 0
+        self._active_turn_id       = 1
+        self._audio_writer: DedicatedAudioWriter | None = None
+        self._input_overflows      = 0
+        self._go_away_pending      = False
+        self._cancelled_turn_id    = 0
+        self._replay_armed_next    = False
         self.ui.on_push_to_talk   = self.set_push_to_talk
         self.ui.ptt_hold          = self._on_ptt
         self.ui.on_text_command   = self._on_text_command
@@ -1179,7 +1188,10 @@ class FridayLive:
         return time.monotonic() < self._tail_until
 
     def set_speaking(self, value: bool):
+        value = bool(value)
         with self._speaking_lock:
+            if self._is_speaking == value:
+                return
             self._is_speaking = value
         # Gate custom local wake engine + register TTS window on audio intelligence
         try:
@@ -1250,32 +1262,92 @@ class FridayLive:
         except Exception:
             pass
 
-    def interrupt(self) -> None:
-        """Stop F.R.I.D.A.Y. mid-speech: drain queued audio and open mic immediately."""
+    def interrupt(self, *, server_initiated: bool = False) -> None:
+        """Stop F.R.I.D.A.Y. mid-speech: drain active turn only.
+
+        Idle Stop is a safe no-op for audio discard so it never eats the next
+        turn's opening audio bytes.
+        """
+        writer = self._audio_writer
+        q = self.audio_in_queue
+        with self._speaking_lock:
+            was_speaking = self._is_speaking
+        has_queued = bool(q is not None and not q.empty())
+        writer_active = bool(writer is not None and writer.is_playing)
+        if not was_speaking and not has_queued and not writer_active:
+            # Idle Stop: cancel any in-flight tool skill, but NEVER arm _interrupted!
+            try:
+                from windows_skills.orchestrator import get_windows_skills
+                get_windows_skills().cancel_active()
+            except Exception:
+                pass
+            return
+
+        cancelled_tid = self._active_turn_id
+        self._cancelled_turn_id = cancelled_tid
         self._interrupted = True
         try:
             from windows_skills.orchestrator import get_windows_skills
             get_windows_skills().cancel_active()
         except Exception:
             pass
-        q = self.audio_in_queue
+        if writer is not None:
+            dropped = writer.cancel_turn(cancelled_tid, server_initiated=server_initiated)
+            if dropped:
+                print(f"[F.R.I.D.A.Y.] ✋ Interrupted turn {cancelled_tid} — {dropped} bytes discarded")
         if q:
-            drained = 0
-            while True:
+            def _drain() -> None:
+                drained = 0
+                while True:
+                    try:
+                        q.get_nowait()
+                        drained += 1
+                    except Exception:
+                        break
+                if drained:
+                    print(f"[F.R.I.D.A.Y.] ✋ Interrupted — {drained} audio chunks discarded")
+            if self._loop and self._loop.is_running():
                 try:
-                    q.get_nowait()
-                    drained += 1
+                    self._loop.call_soon_threadsafe(_drain)
                 except Exception:
-                    break
-            if drained:
-                print(f"[F.R.I.D.A.Y.] ✋ Interrupted — {drained} audio chunks discarded")
+                    _drain()
+            else:
+                _drain()
         self.set_speaking(False)
         # The words we were about to mouth are never going to be spoken now.
         self._visemes.reset()
         self._play_cursor = 0.0     # next batch starts a fresh timeline
         if self._turn_done_event:
             self._turn_done_event.clear()
-        self.ui.write_log("SYS: Interrupted — listening...")
+        if not server_initiated:
+            self.ui.write_log("SYS: Interrupted — listening...")
+
+    def arm_neutral_replay(self) -> None:
+        """Diagnostic-only: arm bounded 20s RAM-only capture for the next reply."""
+        if self._audio_writer is not None:
+            self._audio_writer.replay.arm()
+
+    def replay_captured_reply(self) -> bool:
+        """Replay captured neutral assistant PCM from RAM with mic forwarding paused."""
+        w = self._audio_writer
+        if w is None or not w.replay.ready:
+            return False
+        pcm = w.replay.take_and_clear()
+        if not pcm:
+            return False
+        was_muted = self.ui.muted
+        self.ui.muted = True
+        try:
+            tid = w.begin_turn()
+            w.push_pcm(pcm, turn_id=tid)
+            w.mark_turn_end(tid)
+            return True
+        finally:
+            def _restore():
+                while w.is_playing:
+                    time.sleep(0.05)
+                self.ui.muted = was_muted
+            threading.Thread(target=_restore, daemon=True, name="friday-replay-restore").start()
 
     def speak(self, text: str):
         if not self._loop or not self.session:
@@ -1432,13 +1504,11 @@ class FridayLive:
             ),
         )
         if self._enhanced_live:
-            # Proactive audio: F.R.I.D.A.Y. stays silent when speech isn't addressed
-            # to it (background chatter, talking to someone else in the room).
-            # (Affective dialog was dropped: gemini-3.1-flash-live does not
-            #  support it, and it never reliably detected tone in practice.
-            #  To restore it on a 2.5 native-audio model, add back:
-            #  cfg["enable_affective_dialog"] = True )
-            if get_proactive_audio_enabled():
+            # Proactive audio is unsupported on gemini-3.1-flash-live-preview
+            # per Google's Live API guide; omit it there to avoid setup rejections
+            # while keeping scheduled reminders & ProactiveEngine check-ins intact.
+            _supports_proactive = "3.1-flash-live" not in str(LIVE_MODEL).lower()
+            if _supports_proactive and get_proactive_audio_enabled():
                 cfg["proactivity"] = types.ProactivityConfig(proactive_audio=True)
 
         if self._tuned_live:
@@ -1893,6 +1963,8 @@ class FridayLive:
         loop = asyncio.get_event_loop()
 
         def callback(indata, frames, time_info, status):
+            if status and getattr(status, "input_overflow", False):
+                self._input_overflows += 1
             with self._speaking_lock:
                 friday_speaking = self._is_speaking
 
@@ -2082,22 +2154,41 @@ class FridayLive:
                                 print("[F.R.I.D.A.Y.] 🔗 Session resumption armed")
                             self._resume_handle = _sru.new_handle
 
-                    if response.data:
-                        print(f"[F.R.I.D.A.Y.] 🔊 Audio received: {len(response.data)} bytes")
-                        if self._interrupted:
-                            pass  # discard: interrupted
+                    # ── GoAway handling (graceful reconnect after current turn) ──
+                    if getattr(response, "go_away", None) is not None:
+                        if not self._go_away_pending:
+                            self._go_away_pending = True
+                            print("[F.R.I.D.A.Y.] 🔁 Server GoAway received — will reconnect cleanly after turn.")
+
+                    _audio_data = response.data
+                    if _audio_data:
+                        _tid = self._active_turn_id
+                        if self._interrupted and self._cancelled_turn_id == _tid:
+                            pass  # discard only the cancelled turn
                         else:
                             if self._turn_done_event and self._turn_done_event.is_set():
                                 self._turn_done_event.clear()
-                            # Split into ~50 ms chunks so interrupt() stops audio within 50 ms
-                            # (24000 Hz × 2 bytes/sample × 0.05 s = 2400 bytes per slice)
-                            _audio_data = response.data
-                            _SLICE = 2400
-                            for _i in range(0, len(_audio_data), _SLICE):
-                                self.audio_in_queue.put_nowait(_audio_data[_i : _i + _SLICE])
+                            _writer = self._audio_writer
+                            if _writer is not None:
+                                _writer.push_pcm(_audio_data, turn_id=_tid)
+                            else:
+                                # Legacy rollback path: split into ~50 ms chunks
+                                _SLICE = 2400
+                                for _i in range(0, len(_audio_data), _SLICE):
+                                    self.audio_in_queue.put_nowait(_audio_data[_i : _i + _SLICE])
 
                     if response.server_content:
                         sc = response.server_content
+
+                        # Server-side interruption (barge-in/cancellation from Gemini Live)
+                        if getattr(sc, "interrupted", False):
+                            self.interrupt(server_initiated=True)
+                            out_buf = []
+                            self._active_turn_id += 1
+                            self._interrupted = False
+                            if self._audio_writer is not None:
+                                self._audio_writer.begin_turn(self._active_turn_id)
+                            continue
 
                         if sc.output_transcription and sc.output_transcription.text:
                             txt = _clean_transcript(sc.output_transcription.text)
@@ -2126,6 +2217,21 @@ class FridayLive:
                             print("[F.R.I.D.A.Y.] ✅ Turn complete")
                             if self._turn_done_event:
                                 self._turn_done_event.set()
+
+                            if self._audio_writer is not None:
+                                self._audio_writer.mark_turn_end(self._active_turn_id)
+
+                            # Advance turn ID so any next reply gets a clean timeline
+                            # even if the prior turn was interrupted.
+                            self._active_turn_id += 1
+                            if self._audio_writer is not None and not self._interrupted:
+                                pass
+
+                            # Graceful GoAway reconnect once turn finishes
+                            if self._go_away_pending:
+                                self._go_away_pending = False
+                                self._reconnect_keep = True
+                                self._reconnect_event.set()
 
                             # If this turn_complete ends an interrupted response, clear the
                             # flag and skip all further processing for that turn.
@@ -2266,10 +2372,18 @@ class FridayLive:
         print("[F.R.I.D.A.Y.] 🔊 Play started")
 
         _spk_name = get_output_device()
-        _spk_dev  = audio_devices.resolve(_spk_name, "output")
+        _dev_info = audio_devices.resolve_info(_spk_name, "output")
+        _spk_dev  = _dev_info["index"]
+        _host_api = _dev_info["host_api"]
         if _spk_dev is not None:
-            print(f"[F.R.I.D.A.Y.] 🔊 Output device: {_spk_name}")
+            print(f"[F.R.I.D.A.Y.] 🔊 Output device: {_spk_name} ({_host_api})")
 
+        _writer_mode = get_audio_writer_mode()
+        if _writer_mode == "dedicated":
+            await self._play_audio_dedicated(_spk_name, _spk_dev, _host_api)
+            return
+
+        # ── Legacy rollback writer (kept intact for A/B comparison) ──────────
         def _open_spk(dev):
             st = sd.RawOutputStream(
                 samplerate=RECEIVE_SAMPLE_RATE,
@@ -2396,6 +2510,130 @@ class FridayLive:
             self.set_speaking(False)
             stream.stop()
             stream.close()
+
+    async def _play_audio_dedicated(self, _spk_name: str, _spk_dev, _host_api: str):
+        """Dedicated writer thread + decoupled visual/echo worker (Phase 2)."""
+        import queue as _queue
+
+        vis_q: _queue.Queue = _queue.Queue(maxsize=64)
+        vis_stop = threading.Event()
+
+        def _visual_worker() -> None:
+            while not vis_stop.is_set():
+                try:
+                    raw_in, at_wall, tid, sr = vis_q.get(timeout=0.1)
+                except _queue.Empty:
+                    continue
+                t0 = time.monotonic()
+                try:
+                    pcm = np.frombuffer(raw_in, dtype=np.int16)
+                    hop = _VIS_HOP / sr
+                    frames = _pcm_visemes(pcm, sr=sr)
+                    if frames:
+                        frames = self._visemes.frames(frames, hop)
+                        self.ui.push_visemes(frames, hop, at_wall, turn_id=tid)
+                        self._out_level = max(f[0] for f in frames)
+                        self._echo.note_output(pcm, sr, self._out_level)
+                    else:
+                        lvl = _pcm_level(pcm)
+                        self.ui.set_audio_level(lvl)
+                        self._out_level = lvl
+                        self._echo.note_output(pcm, sr, lvl)
+                except Exception:
+                    pass
+                finally:
+                    dt_ms = (time.monotonic() - t0) * 1000.0
+                    w = self._audio_writer
+                    if w is not None and w._metrics is not None and w._metrics.turn_id == tid:
+                        w._metrics.viseme_cost_ms.append(dt_ms)
+
+        vis_thread = threading.Thread(target=_visual_worker, name="friday-audio-visual", daemon=True)
+        vis_thread.start()
+
+        def _enqueue_visual(raw_in: bytes, at_wall: float, tid: int, sr: int) -> None:
+            # Drop oldest obsolete visual frame rather than ever stalling audio!
+            try:
+                if vis_q.full():
+                    try:
+                        vis_q.get_nowait()
+                    except _queue.Empty:
+                        pass
+                vis_q.put_nowait((raw_in, at_wall, tid, sr))
+            except Exception:
+                pass
+
+        def _open_stream(out_rate: int, write_frames: int):
+            def _open_one(dev):
+                st = sd.RawOutputStream(
+                    samplerate=out_rate,
+                    channels=CHANNELS,
+                    dtype="int16",
+                    blocksize=write_frames,
+                    device=dev,
+                )
+                st.start()
+                return st
+            try:
+                return _open_one(_spk_dev)
+            except Exception as _e:
+                if _spk_dev is None:
+                    raise
+                print(f"[F.R.I.D.A.Y.] ⚠️  Output device '{_spk_name}' failed: {_e} — using default")
+                self.ui.write_log(f"SYS: Speaker '{_spk_name}' unavailable — using system default.")
+                return _open_one(None)
+
+        def _on_summary(metrics) -> None:
+            metrics.input_overflows = self._input_overflows
+            self._input_overflows = 0
+            print(metrics.format_summary())
+
+        def _on_error(msg: str) -> None:
+            print(f"[F.R.I.D.A.Y.] ⚠️  AudioWriter: {msg}")
+            try:
+                self.ui.write_log(f"SYS: Audio output issue — {msg}")
+            except Exception:
+                pass
+
+        try:
+            import google.genai as _genai_mod
+            _sdk_ver = str(getattr(_genai_mod, "__version__", ""))
+        except Exception:
+            _sdk_ver = ""
+
+        writer = DedicatedAudioWriter(
+            _open_stream,
+            input_rate=RECEIVE_SAMPLE_RATE,
+            output_rate=RECEIVE_SAMPLE_RATE,
+            write_frames=480,                  # 20 ms steady cadence @ 24 kHz
+            prime_ms=get_audio_prime_ms(),     # default 120 ms jitter cushion
+            prime_timeout_ms=350.0,
+            rebuffer_ms=100.0,
+            on_played_batch=_enqueue_visual,
+            on_speaking_change=self.set_speaking,
+            on_turn_summary=_on_summary,
+            on_error=_on_error,
+            host_api=_host_api,
+            device_index=_spk_dev,
+            conn_gen=self._conn_gen,
+            sdk_version=_sdk_ver,
+            effective_voice=get_voice(),
+            model=LIVE_MODEL,
+            api_version="v1alpha" if self._enhanced_live else "v1beta",
+        )
+        self._audio_writer = writer
+        writer.start()
+        try:
+            while True:
+                await asyncio.sleep(0.25)
+                if writer.reported_latency_s > 0.0:
+                    self._out_latency = writer.reported_latency_s
+        except asyncio.CancelledError:
+            raise
+        finally:
+            self._audio_writer = None
+            vis_stop.set()
+            writer.stop(timeout=2.0)
+            self.set_speaking(False)
 
     async def _send_startup_greeting(self) -> None:
         """Greet once on a foreground launch, using the normal Live voice."""
@@ -2734,6 +2972,10 @@ class FridayLive:
                     self._vision_busy          = False
                     self._vision_last_time     = 0.0
                     self._interrupted          = False
+                    self._go_away_pending      = False
+                    self._conn_gen            += 1
+                    self._active_turn_id      += 1
+                    self._cancelled_turn_id    = 0
 
                     print("[F.R.I.D.A.Y.] Connected.")
                     if _resumed_with:

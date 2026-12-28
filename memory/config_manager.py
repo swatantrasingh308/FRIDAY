@@ -600,6 +600,21 @@ def get_allow_taskbar_mouse_control() -> bool:
     return bool(load_api_keys().get("allow_taskbar_mouse_control", True))
 
 
+def get_audio_writer_mode() -> str:
+    """'dedicated' (default callback-free dedicated writer thread) or 'legacy' (rollback)."""
+    v = str(load_api_keys().get("audio_writer_mode", "dedicated") or "dedicated").strip().lower()
+    return v if v in ("dedicated", "legacy") else "dedicated"
+
+
+def get_audio_prime_ms() -> float:
+    """Initial jitter-reserve priming in ms before starting a reply (0, 80, 120, 160)."""
+    try:
+        v = float(load_api_keys().get("audio_prime_ms", 120.0))
+        return max(0.0, min(400.0, v))
+    except Exception:
+        return 120.0
+
+
 def save_allow_taskbar_mouse_control(enabled: bool) -> None:
     _patch_config(allow_taskbar_mouse_control=bool(enabled))
 

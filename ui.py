@@ -6897,7 +6897,7 @@ class FridayUI:
     def on_push_to_talk(self, cb):
         self._win.on_push_to_talk = cb
 
-    def push_visemes(self, frames, hop: float, at: float) -> None:
+    def push_visemes(self, frames, hop: float, at: float, turn_id: int = 0) -> None:
         """Thread-safe: post a schedule of (level, openness, width) mouth frames
         for F.R.I.D.A.Y.'s own speech. `at` is the wall-clock time the batch begins to
         sound, not the time of the call. See HudCanvas.push_visemes()."""
@@ -6905,7 +6905,7 @@ class FridayUI:
             self._win.hud.push_visemes(frames, hop, at)
             fw = getattr(self._win, "_friday_web", None)
             if fw is not None:
-                fw.push_viseme_batch(frames, hop, at)
+                fw.push_viseme_batch(frames, hop, at, turn_id=turn_id)
         except Exception:
             pass
 

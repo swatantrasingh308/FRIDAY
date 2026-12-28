@@ -421,8 +421,8 @@ class FridayWebView(QWidget):
             "level": max(0.0, min(1.0, float(level))),
         })
 
-    def push_viseme_batch(self, frames, hop: float, at: float) -> None:
-        """Forward full (level, openness, width) viseme schedule over SSE."""
+    def push_viseme_batch(self, frames, hop: float, at: float, turn_id: int = 0) -> None:
+        """Forward full (level, openness, width) viseme schedule + origin timestamp over SSE."""
         if not frames:
             return
         try:
@@ -446,6 +446,8 @@ class FridayWebView(QWidget):
                 return
             self._hub.publish({
                 "type": "viseme",
+                "turn_id": int(turn_id),
+                "at": float(at),
                 "frames": packed,
                 "hop": max(0.02, float(hop)),
             })

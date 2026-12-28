@@ -12,11 +12,13 @@ import FridayDashboard from './FridayDashboard.jsx';
 export default function HostBridgeApp() {
   const apiRef = useRef(null);
   const visemeTimersRef = useRef([]);
+  const activeTurnRef = useRef(null);
   const [hostConnected, setHostConnected] = useState(false);
 
   const clearVisemeTimers = useCallback(() => {
     for (const id of visemeTimersRef.current) clearTimeout(id);
     visemeTimersRef.current = [];
+    activeTurnRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -61,11 +63,20 @@ export default function HostBridgeApp() {
                 clearVisemeTimers();
                 apiRef.current?.stop?.();
               } else if (Array.isArray(msg.frames) && msg.frames.length > 0) {
-                // Schedule entire viseme batch on exact hop cadence for smooth lip-sync
-                clearVisemeTimers();
+                // Keep pending future visemes for the SAME turn; only clear on a new turn or cancel!
+                const msgTurn = msg.turn_id ?? 0;
+                if (activeTurnRef.current !== null && msgTurn !== activeTurnRef.current) {
+                  clearVisemeTimers();
+                }
+                activeTurnRef.current = msgTurn;
                 const hopMs = Math.max(20, Number(msg.hop || 0.04) * 1000);
+                const nowMs = Date.now();
+                const originMs = Number.isFinite(msg.at) && msg.at > 0 ? msg.at * 1000 : nowMs;
                 msg.frames.forEach((fr, idx) => {
+                  const targetMs = originMs + idx * hopMs;
+                  const delayMs = Math.max(0, Math.round(targetMs - nowMs));
                   const timerId = setTimeout(() => {
+                    if (activeTurnRef.current !== msgTurn) return;
                     apiRef.current?.pushShape?.(
                       fr.open ?? 0,
                       fr.width ?? 0,
@@ -73,9 +84,13 @@ export default function HostBridgeApp() {
                       fr.energy ?? 0,
                       Math.max(80, hopMs * 2.2)
                     );
-                  }, Math.round(idx * hopMs));
+                  }, delayMs);
                   visemeTimersRef.current.push(timerId);
                 });
+                // Prune finished timer IDs so the array stays small on long responses
+                if (visemeTimersRef.current.length > 160) {
+                  visemeTimersRef.current = visemeTimersRef.current.slice(-120);
+                }
               } else if (msg.shape) {
                 apiRef.current?.pushShape?.(
                   msg.open ?? 0,
