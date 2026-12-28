@@ -24,6 +24,8 @@ config/whatsapp_web/
 
 # ── Personal data the assistant accumulates about you ─────────────────────────
 memory/long_term.json
+memory/long_term.json.bak
+memory/knowledge/
 memory/*.db
 storage/*.db
 storage/*.db-shm
