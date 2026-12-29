@@ -721,6 +721,37 @@ def _is_reconnect_signal(exc: BaseException) -> bool:
     return False
 
 
+def _parse_go_away_seconds(go_away) -> float:
+    """Parse Gemini Live GoAway `time_left` into a safe float in [0.5, 30.0]."""
+    raw = getattr(go_away, "time_left", None)
+    if raw is None:
+        return 5.0
+    try:
+        if isinstance(raw, (int, float)):
+            val = float(raw)
+        elif hasattr(raw, "total_seconds"):
+            val = float(raw.total_seconds())
+        elif hasattr(raw, "seconds") and hasattr(raw, "nanos"):
+            val = float(raw.seconds) + float(raw.nanos) / 1e9
+        else:
+            s = str(raw).strip().lower()
+            total = 0.0
+            matched = False
+            for num, unit in re.findall(r"(\d+(?:\.\d+)?)\s*([hms])", s):
+                matched = True
+                mult = 3600.0 if unit == "h" else (60.0 if unit == "m" else 1.0)
+                total += float(num) * mult
+            val = total if matched else float(s)
+        return max(0.5, min(30.0, val))
+    except Exception:
+        return 5.0
+
+
+def _is_degenerate_silence_stub(pcm_bytes: bytes) -> bool:
+    """True for tiny all-zero PCM stubs (e.g. 2-byte handoff packet after vision tool calls)."""
+    return bool(pcm_bytes) and len(pcm_bytes) < 16 and not any(pcm_bytes)
+
+
 def _keep_context_of(exc: BaseException) -> bool:
     """Read `keep_context` off a reconnect signal, unwrapping the group the
     TaskGroup put it in. Defaults to True: an unexpected shape must not silently
@@ -1167,10 +1198,13 @@ class FridayLive:
         self._reconnect_event.clear()
         keep   = self._reconnect_keep
         reason = getattr(self, "_reconnect_reason", "") or "settings"
-        self.ui.write_log(
-            f"SYS: Applying {reason} — reconnecting"
-            + ("..." if keep else " (starting a fresh conversation)...")
-        )
+        if reason == "session refresh":
+            self.ui.write_log("SYS: Refreshing live session seamlessly...")
+        else:
+            self.ui.write_log(
+                f"SYS: Applying {reason} — reconnecting"
+                + ("..." if keep else " (starting a fresh conversation)...")
+            )
         raise _ReconnectSignal(keep_context=keep)
 
     def _make_remote_key(self):
@@ -2190,9 +2224,14 @@ class FridayLive:
                 except Exception:
                     pass
 
-        def callback(indata, frames, time_info, status):
-            if status and getattr(status, "input_overflow", False):
-                self._input_overflows += 1
+        import queue as _queue
+
+        _raw_mic_q: _queue.Queue[bytes] = _queue.Queue(maxsize=48)
+        _mic_stop = threading.Event()
+        _last_meter_ts = 0.0
+
+        def _process_mic_chunk(raw_bytes: bytes) -> None:
+            nonlocal _last_meter_ts
             mic_mode = getattr(self.ui, "mic_mode", "muted" if self.ui.muted else "active")
             if mic_mode == "muted":
                 return  # Hard mic off: zero audio processed or buffered anywhere
@@ -2200,12 +2239,7 @@ class FridayLive:
             with self._speaking_lock:
                 friday_speaking = self._is_speaking
 
-            raw_bytes = indata.tobytes()
-
             # ── Custom Local Wake Engine (RAM-only, runs ONLY in standby/sleep) ──
-            # Keeping Vosk active strictly while asleep/standby avoids CPU load and
-            # false chimes during live conversation while waking instantly on
-            # "friday wake up" / "wake up friday"!
             in_sleep_or_standby = (mic_mode == "standby") or (self._wake_enabled and not self._awake)
             if in_sleep_or_standby and not friday_speaking:
                 _cwe = getattr(getattr(self.ui, "_win", None), "_wake_engine", None)
@@ -2215,14 +2249,12 @@ class FridayLive:
                     except Exception:
                         pass
 
-            # In 'standby' (VOICE MUTED), mic stays 100% ON so F.R.I.D.A.Y. still hears
-            # everything and replies in Activity Log text; ONLY speaker output is silenced!
-            # Only hard 'muted' (Shift+Click) stops the microphone capture.
-
             # ── Wake-word gate ───────────────────────────────────────────────
+            indata = None
             if self._wake_enabled and not self._awake:
                 det = self._wake_detector
                 if det is not None:
+                    indata = np.frombuffer(raw_bytes, dtype=np.int16).reshape(-1, CHANNELS)
                     det.feed(indata)
                 return
 
@@ -2232,6 +2264,7 @@ class FridayLive:
             # ── Echo tail ────────────────────────────────────────────────────
             if self._tail_active():
                 try:
+                    indata = np.frombuffer(raw_bytes, dtype=np.int16).reshape(-1, CHANNELS)
                     if not self._echo.is_user_speech(
                             indata, SEND_SAMPLE_RATE, _pcm_level(indata)):
                         return
@@ -2249,16 +2282,20 @@ class FridayLive:
                 try:
                     clean_bytes, speech_active, lvl = _mic_dsp.process(raw_bytes)
                 except Exception:
+                    indata = indata if indata is not None else np.frombuffer(raw_bytes, dtype=np.int16).reshape(-1, CHANNELS)
                     clean_bytes, speech_active, lvl = raw_bytes, True, _pcm_level(indata)
 
-                # Update waveform meter immediately
-                try:
-                    self.ui.set_audio_level(lvl)
-                    _win = getattr(self.ui, "_win", None)
-                    if _win is not None and hasattr(_win, "push_wake_meter_level"):
-                        _win.push_wake_meter_level(lvl)
-                except Exception:
-                    pass
+                # Throttle UI waveform updates (~20 Hz) off the PortAudio realtime thread
+                now_m = time.monotonic()
+                if (now_m - _last_meter_ts) >= 0.05:
+                    _last_meter_ts = now_m
+                    try:
+                        self.ui.set_audio_level(lvl)
+                        _win = getattr(self.ui, "_win", None)
+                        if _win is not None and hasattr(_win, "push_wake_meter_level"):
+                            _win.push_wake_meter_level(lvl)
+                    except Exception:
+                        pass
 
                 # ALWAYS stream conditioned audio (including soft-attenuated silence frames)!
                 # Dropping frames broke Gemini Live's server-side VAD end_of_speech detection,
@@ -2269,6 +2306,32 @@ class FridayLive:
                         {"data": clean_bytes, "mime_type": "audio/pcm"},
                     )
                 except RuntimeError:
+                    pass
+
+        def _mic_dsp_worker() -> None:
+            while not _mic_stop.is_set():
+                try:
+                    raw_chunk = _raw_mic_q.get(timeout=0.1)
+                except _queue.Empty:
+                    continue
+                try:
+                    _process_mic_chunk(raw_chunk)
+                except Exception:
+                    pass
+
+        def callback(indata, frames, time_info, status):
+            # Keep PortAudio realtime C callback ultra-lightweight to prevent input_overflow spikes.
+            if status and getattr(status, "input_overflow", False):
+                self._input_overflows += 1
+            if getattr(self.ui, "mic_mode", "muted" if self.ui.muted else "active") == "muted":
+                return
+            try:
+                _raw_mic_q.put_nowait(indata.tobytes())
+            except _queue.Full:
+                try:
+                    _raw_mic_q.get_nowait()
+                    _raw_mic_q.put_nowait(indata.tobytes())
+                except Exception:
                     pass
 
         try:
@@ -2305,10 +2368,16 @@ class FridayLive:
                 )
                 _mic_stream = _open_mic(None)
 
-            with _mic_stream:
-                print("[F.R.I.D.A.Y.] 🎤 Mic stream open")
-                while True:
-                    await asyncio.sleep(0.1)
+            _dsp_thread = threading.Thread(target=_mic_dsp_worker, name="friday-mic-dsp", daemon=True)
+            _dsp_thread.start()
+            try:
+                with _mic_stream:
+                    print("[F.R.I.D.A.Y.] 🎤 Mic stream open")
+                    while True:
+                        await asyncio.sleep(0.1)
+            finally:
+                _mic_stop.set()
+                _dsp_thread.join(timeout=1.0)
         except Exception as e:
             print(f"[F.R.I.D.A.Y.] ❌ Mic: {e}")
             raise
@@ -2359,6 +2428,24 @@ class FridayLive:
     async def _receive_audio(self):
         print("[F.R.I.D.A.Y.] 👂 Recv started")
         out_buf, in_buf = [], []
+        _turn_has_audio = False
+        _go_away_task: asyncio.Task | None = None
+
+        def _trigger_go_away_reconnect() -> None:
+            self._go_away_pending = False
+            self._reconnect_keep = True
+            self._reconnect_reason = "session refresh"
+            if self._reconnect_event is not None:
+                self._reconnect_event.set()
+
+        async def _go_away_deadline(wait_sec: float) -> None:
+            try:
+                await asyncio.sleep(wait_sec)
+                if self._go_away_pending:
+                    print(f"[F.R.I.D.A.Y.] 🔁 GoAway deadline ({wait_sec:.1f}s) reached — closing cleanly before 1008.")
+                    _trigger_go_away_reconnect()
+            except asyncio.CancelledError:
+                pass
 
         try:
             while True:
@@ -2377,14 +2464,27 @@ class FridayLive:
                                 print("[F.R.I.D.A.Y.] 🔗 Session resumption armed")
                             self._resume_handle = _sru.new_handle
 
-                    # ── GoAway handling (graceful reconnect after current turn) ──
-                    if getattr(response, "go_away", None) is not None:
+                    # ── GoAway handling (graceful reconnect before server 1008 cutoff) ──
+                    _ga = getattr(response, "go_away", None)
+                    if _ga is not None:
+                        _left = _parse_go_away_seconds(_ga)
+                        _deadline = max(0.25, min(_left - 1.5, 10.0))
+                        _turn_busy = bool(out_buf or in_buf or _turn_has_audio or self._is_speaking)
+                        if not _turn_busy:
+                            print(f"[F.R.I.D.A.Y.] 🔁 Server GoAway (idle, time_left={_left:.1f}s) — refreshing cleanly now.")
+                            _trigger_go_away_reconnect()
+                            return
                         if not self._go_away_pending:
                             self._go_away_pending = True
-                            print("[F.R.I.D.A.Y.] 🔁 Server GoAway received — will reconnect cleanly after turn.")
+                            print(f"[F.R.I.D.A.Y.] 🔁 Server GoAway (time_left={_left:.1f}s) — closing after turn or in {_deadline:.1f}s.")
+                            _go_away_task = asyncio.create_task(_go_away_deadline(_deadline))
 
                     _audio_data = response.data
                     if _audio_data:
+                        # Skip degenerate 2-byte all-zero handoff stubs emitted right after camera/screen tool calls
+                        if not _turn_has_audio and _is_degenerate_silence_stub(_audio_data):
+                            continue
+                        _turn_has_audio = True
                         _tid = self._active_turn_id
                         _voice_silenced = getattr(self.ui, "mic_mode", "active") in ("standby", "muted")
                         if _voice_silenced or (self._interrupted and self._cancelled_turn_id == _tid):
@@ -2408,6 +2508,7 @@ class FridayLive:
                         if getattr(sc, "interrupted", False):
                             self.interrupt(server_initiated=True)
                             out_buf = []
+                            _turn_has_audio = False
                             self._active_turn_id += 1
                             self._interrupted = False
                             if self._audio_writer is not None:
@@ -2466,17 +2567,19 @@ class FridayLive:
                             if self._audio_writer is not None:
                                 self._audio_writer.mark_turn_end(self._active_turn_id)
 
+                            _turn_has_audio = False
+
                             # Advance turn ID so any next reply gets a clean timeline
                             # even if the prior turn was interrupted.
                             self._active_turn_id += 1
-                            if self._audio_writer is not None and not self._interrupted:
-                                pass
 
                             # Graceful GoAway reconnect once turn finishes
                             if self._go_away_pending:
-                                self._go_away_pending = False
-                                self._reconnect_keep = True
-                                self._reconnect_event.set()
+                                if _go_away_task is not None and not _go_away_task.done():
+                                    _go_away_task.cancel()
+                                    _go_away_task = None
+                                _trigger_go_away_reconnect()
+                                return
 
                             # If this turn_complete ends an interrupted response, clear the
                             # flag and skip all further processing for that turn.
@@ -2620,6 +2723,9 @@ class FridayLive:
             print(f"[F.R.I.D.A.Y.] ❌ Recv: {e}")
             traceback.print_exc()
             raise
+        finally:
+            if _go_away_task is not None and not _go_away_task.done():
+                _go_away_task.cancel()
 
     async def _play_audio(self):
         print("[F.R.I.D.A.Y.] 🔊 Play started")
@@ -3448,7 +3554,14 @@ def main():
     from core.desktop_lifecycle import SingleInstanceGuard, parse_launch_args
 
     args = parse_launch_args()
-    action = "settings" if args["settings"] else ("background" if args["background"] else "fullscreen")
+    if args["settings"]:
+        action = "settings"
+    elif args["background"]:
+        action = "background"
+    elif args["fullscreen"]:
+        action = "fullscreen"
+    else:
+        action = "activate"
 
     # Initialize QApplication early so single-instance IPC runs BEFORE audio/backend!
     app = QApplication.instance() or QApplication(sys.argv)

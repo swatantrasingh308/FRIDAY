@@ -116,6 +116,29 @@ def focus_webview_window(title: str = WINDOW_TITLE) -> bool:
         return False
 
 
+def _compute_window_geometry(target_w: int = 1440, target_h: int = 880) -> tuple[int, int, int | None, int | None]:
+    """Fit the desktop WebView2 window cleanly inside the Windows primary work area
+    so titlebar, window controls, and taskbar always stay visible (no pseudo-fullscreen)."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            rect = wintypes.RECT()
+            # SPI_GETWORKAREA = 0x0030
+            if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+                work_w = max(800, int(rect.right - rect.left))
+                work_h = max(600, int(rect.bottom - rect.top))
+                w = max(1024 if work_w >= 1100 else work_w - 24, min(target_w, work_w - 80))
+                h = max(640 if work_h >= 700 else work_h - 24, min(target_h, work_h - 60))
+                x = int(rect.left + max(0, (work_w - w) // 2))
+                y = int(rect.top + max(0, (work_h - h) // 2))
+                return w, h, x, y
+        except Exception:
+            pass
+    return 1280, 760, None, None
+
+
 def run_webview_window(url: str, fullscreen: bool = False) -> int:
     """Entry point for the native WebView2 child window (no web browser)."""
     import webview
@@ -129,16 +152,26 @@ def run_webview_window(url: str, fullscreen: bool = False) -> int:
             daemon=True,
         ).start()
 
-    webview.create_window(
-        title=WINDOW_TITLE,
-        url=url,
-        width=1586,
-        height=992,
-        min_size=(1024, 640),
-        background_color="#070d14",
-        fullscreen=fullscreen,
-        text_select=True,
-    )
+    win_w, win_h, win_x, win_y = _compute_window_geometry()
+    win_kwargs: dict = {
+        "title": WINDOW_TITLE,
+        "url": url,
+        "width": win_w,
+        "height": win_h,
+        "min_size": (1024, 640),
+        "background_color": "#070d14",
+        "fullscreen": bool(fullscreen),
+        "text_select": True,
+    }
+    if not fullscreen and win_x is not None and win_y is not None:
+        win_kwargs["x"] = win_x
+        win_kwargs["y"] = win_y
+    try:
+        webview.create_window(**win_kwargs)
+    except TypeError:
+        win_kwargs.pop("x", None)
+        win_kwargs.pop("y", None)
+        webview.create_window(**win_kwargs)
     storage_dir = Path(os.environ.get("LOCALAPPDATA", ".")) / "DIMISI" / "FRIDAY" / "webview2_data"
     storage_dir.mkdir(parents=True, exist_ok=True)
     kwargs: dict = {

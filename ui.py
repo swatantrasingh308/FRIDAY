@@ -6180,8 +6180,12 @@ class MainWindow(QMainWindow):
             self.hide()
         elif getattr(self, "_friday_web", None) is not None and self._ready:
             self._friday_web.launch_window(fullscreen=(action == "fullscreen"))
-        else:
+        elif action == "fullscreen":
             self.activate_fullscreen()
+        else:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
 
     def _on_friday_web_closed(self) -> None:
         keep = bool((self._launch_wake_cfg or {}).get("keep_in_tray_on_close", False))

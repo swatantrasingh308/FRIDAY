@@ -62,11 +62,11 @@ class SingleInstanceGuard(QObject):
         self._server: QLocalServer | None = None
         self.is_primary = False
 
-    def try_acquire_or_forward(self, action: str = "fullscreen") -> bool:
+    def try_acquire_or_forward(self, action: str = "activate") -> bool:
         """Return True if THIS process is the primary instance.
         Return False if an existing instance accepted the activation request."""
         if action not in ALLOWED_ACTIONS:
-            action = "fullscreen"
+            action = "activate"
 
         # Probe existing server first
         sock = QLocalSocket()
@@ -165,24 +165,18 @@ def get_windows_desktop_dir() -> Path:
 
 def resolve_app_executable() -> tuple[str, str, str]:
     """Return (target_exe, default_args, working_dir) for the current install.
-    Prefers a frozen GUI executable (`FRIDAY.exe`) when packaged."""
+    Defaults to windowed mode (user can toggle fullscreen via F11 or --fullscreen)."""
     if getattr(sys, "frozen", False):
         exe = Path(sys.executable).resolve()
-        return str(exe), "--fullscreen", str(exe.parent)
+        return str(exe), "", str(exe.parent)
 
-    # Check if a packaged dist/*/F.R.I.D.A.Y./FRIDAY.exe exists alongside the repo (preferring newest release dir)
     base = Path(__file__).resolve().parent.parent
-    for dist_name in ("dist_v4", "dist_v3", "dist_v2", "dist", "dist_release"):
-        dist_exe = base / dist_name / "F.R.I.D.A.Y." / "FRIDAY.exe"
-        if dist_exe.is_file():
-            return str(dist_exe), "--fullscreen", str(dist_exe.parent)
-
-    # Fallback: pythonw.exe (windowless!) launching main.py --fullscreen
     py_exe = Path(sys.executable)
     pyw = py_exe.with_name("pythonw.exe")
     runner = str(pyw if pyw.is_file() else py_exe)
-    main_py = str(base / "main.py")
-    return runner, f'"{main_py}" --fullscreen', str(base)
+    launcher = base / "scripts" / "launch_friday_live.py"
+    entry = str(launcher if launcher.is_file() else (base / "main.py"))
+    return runner, f'"{entry}"', str(base)
 
 
 def create_or_repair_desktop_shortcut(
@@ -279,7 +273,7 @@ def is_windows_startup_enabled(app_name: str = APP_RUN_KEY_NAME) -> bool:
 
 def default_launch_wake_config() -> dict[str, Any]:
     return {
-        "desktop_launch_fullscreen": True,
+        "desktop_launch_fullscreen": False,
         "start_at_signin": False,
         "start_quietly_in_tray": True,
         "keep_in_tray_on_close": False,
