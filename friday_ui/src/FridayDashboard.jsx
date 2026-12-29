@@ -22,7 +22,7 @@ const initial=()=>[record('SYS','F.R.I.D.A.Y. interface initialized.')];
  * onAction(action) -> handled boolean/Promise<boolean>, optional
  * onReady(api) exposes speak, playAudio, beginExternal, pushViseme, stop, log.
  */
-export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,onStop,onFileAttach,onFileRemove,knowledgeDocs=[],onForgetDoc,hostMicMode,briefing={active:false,count:0},onBriefingToggle,onBriefingRead}){
+export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,onStop,onFileAttach,onFileRemove,knowledgeDocs=[],onForgetDoc,hostMicMode,briefing={active:false,count:0},onBriefingToggle,onBriefingRead,pendingConfirm=null,onConfirm}){
  const [entries,setEntries]=useState(initial),[files,setFiles]=useState([]),[mode,setMode]=useState('idle');
  const [settings,setSettings]=useState(loadPrefs);
  const [dialog,setDialog]=useState(null),[mic,setMic]=useState(false),[micMode,setMicMode]=useState('active'),[busy,setBusy]=useState(false),[online,setOnline]=useState(navigator.onLine);
@@ -65,13 +65,13 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
  useEffect(()=>{const update=()=>setOnline(navigator.onLine);window.addEventListener('online',update);window.addEventListener('offline',update);return()=>{window.removeEventListener('online',update);window.removeEventListener('offline',update);};},[]);
  useEffect(()=>{
   function key(e){
-   if(e.key==='Escape'){stop();}
+   if(e.key==='Escape'){if(pendingConfirm&&onConfirm){onConfirm(false);return;}stop();}
    else if(e.key==='F4'){e.preventDefault();if(onAction)Promise.resolve(onAction('voice')).catch(()=>{});else document.querySelector('.mic-button')?.click();}
    else if(e.key==='F11'){e.preventDefault();try{if(document.fullscreenElement)document.exitFullscreen();else root.current?.requestFullscreen?.();}catch{}}
   }
   window.addEventListener('keydown',key);
   return()=>window.removeEventListener('keydown',key);
- },[stop,onAction]);
+ },[stop,onAction,pendingConfirm,onConfirm]);
  useEffect(()=>()=>{abort.current?.abort();try{recognizer.current?.abort();}catch{}},[]);
  const say=useCallback((text)=>{log('F.R.I.D.A.Y.',text);engine.current?.speak(text,latest.current.settings);},[log]);
  const submit=useCallback(async(text)=>{
@@ -162,5 +162,18 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
   </div>
   <footer className="footer"><span>[ESC] Stop · [F11] Fullscreen</span><span>{onCommand?'HOST INTEGRATED':'LOCAL UI DEMO'} · DIMISI TECHNOLOGIES PVT LTD</span></footer>
   <SettingsDialog kind={dialog} onClose={()=>setDialog(null)} settings={settings} setSettings={setSettings} entries={entries} connected={Boolean(onCommand)} onTest={()=>{setDialog(null);say('Hello, boss. My holographic systems are online. Facial synchronization and projection diagnostics are functioning normally.');}}/>
+  {pendingConfirm&&(
+   <div className="confirm-backdrop" role="presentation">
+    <div className="confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+     <div className="confirm-head">⚠ CONFIRM ACTION</div>
+     <h3 id="confirm-title" className="confirm-title">{pendingConfirm.title}</h3>
+     {pendingConfirm.detail&&<p className="confirm-detail">{pendingConfirm.detail}</p>}
+     <div className="confirm-actions">
+      <button type="button" className="confirm-btn confirm-yes" onClick={()=>onConfirm?.(true)}>▸ CONFIRM</button>
+      <button type="button" className="confirm-btn confirm-no" autoFocus onClick={()=>onConfirm?.(false)}>CANCEL</button>
+     </div>
+    </div>
+   </div>
+  )}
  </main>;
 }

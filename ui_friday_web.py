@@ -239,6 +239,7 @@ class _FridayHTTPServer:
         on_file_removed: Optional[Callable[[str], None]] = None,
         on_knowledge_list: Optional[Callable[[], list[dict]]] = None,
         on_knowledge_remove: Optional[Callable[[str], bool]] = None,
+        on_confirm: Optional[Callable[[bool], None]] = None,
         get_status: Optional[Callable[[], dict]] = None,
     ) -> None:
         self._directory = directory
@@ -250,6 +251,7 @@ class _FridayHTTPServer:
         self._on_file_removed = on_file_removed
         self._on_knowledge_list = on_knowledge_list
         self._on_knowledge_remove = on_knowledge_remove
+        self._on_confirm = on_confirm
         self._get_status = get_status
         self._upload_dir = Path(tempfile.gettempdir()) / "friday_uploads"
         self._upload_dir.mkdir(parents=True, exist_ok=True)
@@ -305,6 +307,7 @@ class _FridayHTTPServer:
                         "mic_mode": st.get("mic_mode", "active"),
                         "briefing_active": bool(st.get("briefing_active", False)),
                         "briefing_count": int(st.get("briefing_count", 0)),
+                        "pending_confirm": st.get("pending_confirm"),
                     })
                     return
                 if req_path == "/api/knowledge":
@@ -349,6 +352,7 @@ class _FridayHTTPServer:
                             "mic_mode": st.get("mic_mode", "active"),
                             "briefing_active": bool(st.get("briefing_active", False)),
                             "briefing_count": int(st.get("briefing_count", 0)),
+                            "pending_confirm": st.get("pending_confirm"),
                         })
                         self.wfile.write(f"data: {sync}\n\n".encode("utf-8"))
                         self.wfile.flush()
@@ -426,6 +430,15 @@ class _FridayHTTPServer:
                         bridge_ref._on_action(key)
                     self._send_json(200, {"ok": True})
                     return
+                if req_path == "/api/confirm":
+                    accepted = body.get("accepted")
+                    if not isinstance(accepted, bool):
+                        self._send_json(400, {"ok": False, "error": "accepted boolean required."})
+                        return
+                    if bridge_ref._on_confirm is not None:
+                        bridge_ref._on_confirm(accepted)
+                    self._send_json(200, {"ok": True, "accepted": accepted})
+                    return
                 if req_path == "/api/feedback":
                     fb_type = str(body.get("type", "")).strip()
                     entry = body.get("entry", {})
@@ -467,6 +480,7 @@ class FridayWebView(QWidget):
     _cmd_sig = pyqtSignal(str, object)
     _act_sig = pyqtSignal(str)
     _fb_sig = pyqtSignal(str, object)
+    _confirm_answer_sig = pyqtSignal(bool)
 
     def __init__(
         self,
@@ -478,6 +492,7 @@ class FridayWebView(QWidget):
         on_file_removed: Optional[Callable[[str], None]] = None,
         on_knowledge_list: Optional[Callable[[], list[dict]]] = None,
         on_knowledge_remove: Optional[Callable[[str], bool]] = None,
+        on_confirm: Optional[Callable[[bool], None]] = None,
         get_status: Optional[Callable[[], dict]] = None,
         on_window_closed: Optional[Callable[[], None]] = None,
         on_window_failed: Optional[Callable[[], None]] = None,
@@ -490,6 +505,7 @@ class FridayWebView(QWidget):
         self._on_file_removed = on_file_removed
         self._on_knowledge_list = on_knowledge_list
         self._on_knowledge_remove = on_knowledge_remove
+        self._on_confirm = on_confirm
         self._get_status = get_status
         self._on_window_closed = on_window_closed
         self._on_window_failed = on_window_failed
@@ -506,6 +522,7 @@ class FridayWebView(QWidget):
         self._cmd_sig.connect(self._dispatch_command)
         self._act_sig.connect(self._dispatch_action)
         self._fb_sig.connect(self._dispatch_feedback)
+        self._confirm_answer_sig.connect(self._dispatch_confirm)
 
         self._server = _FridayHTTPServer(
             directory=dist_dir,
@@ -517,6 +534,7 @@ class FridayWebView(QWidget):
             on_file_removed=self._on_file_removed,
             on_knowledge_list=self._on_knowledge_list,
             on_knowledge_remove=self._on_knowledge_remove,
+            on_confirm=lambda accepted: self._confirm_answer_sig.emit(bool(accepted)),
             get_status=self._get_status,
         )
 
@@ -610,6 +628,20 @@ class FridayWebView(QWidget):
     def _dispatch_feedback(self, fb_type: str, entry: object) -> None:
         if self._on_feedback is not None:
             self._on_feedback(fb_type, entry if isinstance(entry, dict) else {})
+
+    def _dispatch_confirm(self, accepted: bool) -> None:
+        if self._on_confirm is not None:
+            self._on_confirm(bool(accepted))
+
+    def push_confirm(self, title: str, detail: str) -> None:
+        self._hub.publish({
+            "type": "confirm",
+            "title": str(title or "Confirm action")[:140],
+            "detail": str(detail or "")[:400],
+        })
+
+    def push_confirm_hide(self) -> None:
+        self._hub.publish({"type": "confirmHide"})
 
     # ── Thread-safe push API used by MainWindow & FridayUI ──────────────────
     def push_log(self, raw_text: str) -> None:

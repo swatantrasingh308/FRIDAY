@@ -153,9 +153,15 @@ def resolve(accepted: bool) -> None:
 
 def pending_title() -> str:
     """'' when nothing is waiting. Lets an action avoid stacking two banners."""
+    info = pending_info()
+    return info["title"] if info else ""
+
+
+def pending_info() -> Optional[dict[str, str]]:
+    """Return active {title, detail} confirmation metadata, or None."""
     with _lock:
         if _pending is None:
-            return ""
+            return None
         if time.monotonic() - _pending.at > TIMEOUT_SECONDS:
-            return ""
-        return _pending.title
+            return None
+        return {"title": _pending.title, "detail": _pending.detail}

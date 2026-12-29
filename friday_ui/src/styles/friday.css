@@ -140,3 +140,16 @@ button:hover:not(:disabled){filter:brightness(1.18)}
 .hologram-layer.pannable{cursor:grab}.hologram-layer.pannable:active{cursor:grabbing}
 @media(max-width:1350px){.framing{left:6px;bottom:6px}.framing button{padding:6px 8px}.holo-right-hud{right:6px;bottom:6px}.zoom-controls button{padding:5px 7px}}
 @media(max-width:1024px){.framing,.holo-right-hud{bottom:auto;top:6px}.framing button{font-size:8px;letter-spacing:0;padding:5px 7px}.zoom-controls button{font-size:9px;padding:4px 6px}}
+
+/* WebView2 irreversible-action confirmation modal (Restart / Shutdown / Wi-Fi / Delete) */
+.confirm-backdrop{position:fixed;inset:0;z-index:900;display:flex;align-items:center;justify-content:center;background:rgba(4,9,15,.72);backdrop-filter:blur(6px)}
+.confirm-modal{width:min(440px,92vw);padding:20px 22px;background:linear-gradient(180deg,#0c1926f5,#071019fa);border:1px solid #d69c4c;border-radius:10px;box-shadow:0 0 36px #ff9b4244,inset 0 0 0 1px #ffffff10;color:#eef8fc}
+.confirm-head{font:700 11px ui-monospace,Consolas,monospace;letter-spacing:.18em;color:#ffc46b;margin-bottom:8px}
+.confirm-title{margin:0 0 8px;font:700 18px "Segoe UI",Arial,sans-serif;color:#ffffff;line-height:1.25}
+.confirm-detail{margin:0 0 18px;font:400 13px "Segoe UI",Arial,sans-serif;color:#b8d0dc;line-height:1.45}
+.confirm-actions{display:flex;gap:10px;justify-content:flex-end}
+.confirm-btn{padding:9px 18px;border-radius:5px;font:700 12px "Segoe UI",Arial,sans-serif;letter-spacing:.09em;text-transform:uppercase;cursor:pointer;border:1px solid transparent}
+.confirm-yes{background:linear-gradient(180deg,#5b201b,#3b120f);border-color:#ff7e63;color:#ffe6df;box-shadow:0 0 14px #ff5c4230}
+.confirm-yes:hover{background:#762720;color:#fff}
+.confirm-no{background:#102533;border-color:#4b7487;color:#bdeaf7}
+.confirm-no:hover{background:#18374a;color:#fff}

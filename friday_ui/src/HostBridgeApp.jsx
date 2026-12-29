@@ -15,6 +15,7 @@ export default function HostBridgeApp() {
   const [knowledgeDocs, setKnowledgeDocs] = useState([]);
   const [hostMicMode, setHostMicMode] = useState('active');
   const [briefing, setBriefing] = useState({ active: false, count: 0 });
+  const [pendingConfirm, setPendingConfirm] = useState(null);
 
   const clearVisemes = useCallback(() => {
     apiRef.current?.clearVisemes?.();
@@ -59,6 +60,11 @@ export default function HostBridgeApp() {
         if (typeof data.briefing_active === 'boolean') {
           setBriefing({ active: data.briefing_active, count: Number(data.briefing_count) || 0 });
         }
+        if (data.pending_confirm && data.pending_confirm.title) {
+          setPendingConfirm({ title: String(data.pending_confirm.title), detail: String(data.pending_confirm.detail || '') });
+        } else {
+          setPendingConfirm(null);
+        }
         retryMs = 800;
         refreshKnowledge().catch(() => {});
 
@@ -89,6 +95,15 @@ export default function HostBridgeApp() {
               if (typeof msg.briefing_active === 'boolean') {
                 setBriefing({ active: msg.briefing_active, count: Number(msg.briefing_count) || 0 });
               }
+              if ('pending_confirm' in msg) {
+                setPendingConfirm(msg.pending_confirm && msg.pending_confirm.title
+                  ? { title: String(msg.pending_confirm.title), detail: String(msg.pending_confirm.detail || '') }
+                  : null);
+              }
+            } else if (msg.type === 'confirm') {
+              setPendingConfirm({ title: String(msg.title || 'Confirm action'), detail: String(msg.detail || '') });
+            } else if (msg.type === 'confirmHide') {
+              setPendingConfirm(null);
             } else if (msg.type === 'micMode') {
               if (msg.mode) setHostMicMode(String(msg.mode));
             } else if (msg.type === 'briefingStatus') {
@@ -272,6 +287,17 @@ export default function HostBridgeApp() {
     }).catch(() => {});
   }, []);
 
+  const handleConfirm = useCallback(async (accepted) => {
+    setPendingConfirm(null);
+    try {
+      await fetch('/api/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accepted: Boolean(accepted) }),
+      });
+    } catch {}
+  }, []);
+
   const handleStop = useCallback(() => {
     clearVisemes();
     fetch('/api/action', {
@@ -303,6 +329,8 @@ export default function HostBridgeApp() {
       briefing={briefing}
       onBriefingToggle={hostConnected ? handleBriefingToggle : undefined}
       onBriefingRead={hostConnected ? handleBriefingRead : undefined}
+      pendingConfirm={pendingConfirm}
+      onConfirm={hostConnected ? handleConfirm : undefined}
       onReady={handleReady}
     />
   );

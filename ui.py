@@ -3597,6 +3597,7 @@ class MainWindow(QMainWindow):
                 on_file_removed=self._handle_friday_file_removed,
                 on_knowledge_list=self._list_friday_knowledge,
                 on_knowledge_remove=self._remove_friday_knowledge,
+                on_confirm=self._on_confirm_answered,
                 get_status=self._get_friday_web_status,
                 on_window_closed=self._on_friday_web_closed,
                 on_window_failed=self._on_friday_web_failed,
@@ -4014,7 +4015,10 @@ class MainWindow(QMainWindow):
                 target   = str(pythonw if pythonw.exists() else python)
                 lnk      = str(desktop / "FRIDAY.lnk")
                 icon_loc = str(ico_path) if ico_path.exists() else f"{target},0"
-                self._create_lnk_windows(lnk, target, f'"{script}" --fullscreen',
+                # Launch via smart live launcher (windowed by default; F11 toggles fullscreen)
+                launcher = script.parent / "scripts" / "launch_friday_live.py"
+                launch_target = launcher if launcher.exists() else script
+                self._create_lnk_windows(lnk, target, f'"{launch_target}"',
                                          str(script.parent), icon_loc)
 
             # ── macOS — proper .app bundle (no Terminal window) ───────────────
@@ -6607,12 +6611,22 @@ class MainWindow(QMainWindow):
 
     def _show_confirm_banner(self, title: str, detail: str):
         self._hide_confirm_banner()
+        if self._friday_web is not None and self._friday_web.is_window_open():
+            self._friday_web.push_confirm(title, detail)
+            return
+        if self._friday_web is not None:
+            self._friday_web.push_confirm(title, detail)
         ov = ConfirmBanner(title, detail, parent=self.centralWidget())
         ov.answered.connect(self._on_confirm_answered)
         self._centre_overlay(ov)
         self._confirm_overlay = ov
 
     def _hide_confirm_banner(self):
+        if getattr(self, "_friday_web", None) is not None:
+            try:
+                self._friday_web.push_confirm_hide()
+            except Exception:
+                pass
         ov = getattr(self, "_confirm_overlay", None)
         if ov is not None:
             ov.hide()
@@ -6763,10 +6777,17 @@ class MainWindow(QMainWindow):
             b_count = int(st.get("note_count", 0))
         except Exception:
             pass
+        pending_cf = None
+        try:
+            from core.confirm import pending_info
+            pending_cf = pending_info()
+        except Exception:
+            pass
         return {
             "mic_mode": getattr(self, "_mic_mode", "active"),
             "briefing_active": b_active,
             "briefing_count": b_count,
+            "pending_confirm": pending_cf,
         }
 
     def _set_mic_mode(self, mode: str, *, log: bool = True) -> str:
