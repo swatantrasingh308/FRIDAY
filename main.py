@@ -1442,8 +1442,14 @@ class FridayLive:
         """Stop F.R.I.D.A.Y. mid-speech: drain active turn only.
 
         Idle Stop is a safe no-op for audio discard so it never eats the next
-        turn's opening audio bytes.
+        turn's opening audio bytes. Also immediately aborts any in-flight mouse
+        move or drag via the shared CancellationToken.
         """
+        try:
+            from core.mouse_controller import MOUSE_CANCEL_TOKEN
+            MOUSE_CANCEL_TOKEN.cancel()
+        except Exception:
+            pass
         writer = self._audio_writer
         q = self.audio_in_queue
         with self._speaking_lock:

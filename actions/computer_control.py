@@ -192,13 +192,22 @@ def _smart_type(text: str, clear_first: bool = True) -> str:
     return f"Smart-typed: {text[:60]}{'…' if len(text) > 60 else ''}"
 
 
-def _click(x=None, y=None, button: str = "left", clicks: int = 1) -> str:
-    _require_pyautogui()
-    if x is not None and y is not None:
-        pyautogui.click(x, y, button=button, clicks=clicks)
-        return f"{'Double-c' if clicks == 2 else 'C'}licked ({x}, {y}) [{button}]"
-    pyautogui.click(button=button, clicks=clicks)
-    return f"Clicked at current position [{button}]"
+def _click(x=None, y=None, button: str = "left", clicks: int = 1, *, speed: str = "natural", verify: bool = True, preview: bool = True, label: str = "") -> str:
+    from core.mouse_controller import get_mouse_controller, MOUSE_CANCEL_TOKEN
+    MOUSE_CANCEL_TOKEN.reset()
+    res = get_mouse_controller().click(
+        x=int(x) if x is not None else None,
+        y=int(y) if y is not None else None,
+        button=button,
+        clicks=clicks,
+        speed=speed,
+        verify=verify,
+        preview=preview,
+        label=label,
+    )
+    if not res.get("ok"):
+        return res.get("detail") or f"Click failed ({res.get('reason')})."
+    return res.get("detail") or "Clicked."
 
 
 def _hotkey(*keys) -> str:
@@ -213,25 +222,37 @@ def _press(key: str) -> str:
     return f"Pressed: {key}"
 
 
-def _scroll(direction: str = "down", amount: int = 3) -> str:
-    _require_pyautogui()
-    vertical   = direction in ("up", "down")
-    clicks     = amount if direction in ("up", "right") else -amount
-    pyautogui.scroll(clicks) if vertical else pyautogui.hscroll(clicks)
+def _scroll(direction: str = "down", amount: int = 3, *, at_x=None, at_y=None) -> str:
+    from core.mouse_controller import get_mouse_controller, MOUSE_CANCEL_TOKEN
+    MOUSE_CANCEL_TOKEN.reset()
+    res = get_mouse_controller().scroll(
+        direction=direction,
+        amount=int(amount),
+        at_x=int(at_x) if at_x is not None else None,
+        at_y=int(at_y) if at_y is not None else None,
+    )
+    if not res.get("ok"):
+        return res.get("detail") or f"Scroll failed ({res.get('reason')})."
     return f"Scrolled {direction} ×{amount}"
 
 
-def _move(x: int, y: int, duration: float = 0.3) -> str:
-    _require_pyautogui()
-    pyautogui.moveTo(x, y, duration=duration)
-    return f"Mouse → ({x}, {y})"
+def _move(x: int, y: int, duration: float = 0.3, *, speed: str = "natural") -> str:
+    from core.mouse_controller import get_mouse_controller, MOUSE_CANCEL_TOKEN
+    MOUSE_CANCEL_TOKEN.reset()
+    eff_speed = speed if speed else ("fast" if duration <= 0.1 else "natural")
+    res = get_mouse_controller().move(int(x), int(y), speed=eff_speed)
+    if not res.get("ok"):
+        return res.get("detail") or f"Move failed ({res.get('reason')})."
+    return f"Mouse → ({res['x']}, {res['y']})"
 
 
-def _drag(x1: int, y1: int, x2: int, y2: int, duration: float = 0.5) -> str:
-    _require_pyautogui()
-    pyautogui.moveTo(x1, y1, duration=0.2)
-    pyautogui.dragTo(x2, y2, duration=duration, button="left")
-    return f"Dragged ({x1},{y1}) → ({x2},{y2})"
+def _drag(x1: int, y1: int, x2: int, y2: int, duration: float = 0.5, *, button: str = "left", speed: str = "natural") -> str:
+    from core.mouse_controller import get_mouse_controller, MOUSE_CANCEL_TOKEN
+    MOUSE_CANCEL_TOKEN.reset()
+    res = get_mouse_controller().drag(int(x1), int(y1), int(x2), int(y2), button=button, speed=speed)
+    if not res.get("ok"):
+        return res.get("detail") or f"Drag failed ({res.get('reason')})."
+    return res.get("detail") or f"Dragged ({x1},{y1}) → ({x2},{y2})"
 
 
 def _clipboard_get() -> str:
@@ -526,50 +547,13 @@ def _confirm_window_control(control, message: str) -> str:
         return f"Could not click the confirmed control: {e}"
 
 
-def _screen_find(description: str) -> tuple[int, int] | None:
-    api_key = _get_api_key()
-    if not api_key:
-        print("[ComputerControl] ⚠️ No API key for screen_find")
-        return None
-
+def _screen_find(description: str, window_title: str = "") -> dict | None:
     try:
-        from google import genai
-        from google.genai import types as gtypes
-
-        _require_pyautogui()
-        w, h  = pyautogui.size()
-        img   = pyautogui.screenshot()
-        buf   = io.BytesIO()
-        img.save(buf, format="PNG")
-        image_bytes = buf.getvalue()
-
-        prompt = (
-            f"This is a screenshot of a {w}×{h} pixel screen. "
-            f"Locate the UI element described as: '{description}'. "
-            f"Reply with ONLY the center coordinates as: x,y "
-            f"If the element is not visible, reply: NOT_FOUND"
-        )
-
-        from core import gemini
-        response = gemini.call(
-            [gtypes.Part.from_bytes(data=image_bytes, mime_type="image/png"), prompt],
-            tier=gemini.FAST, timeout_ms=20_000,
-        )
-        if response is None:
-            return None
-
-        text = (response.text or "").strip()
-        if "NOT_FOUND" in text.upper():
-            return None
-
-        match = re.search(r"(\d+)\s*,\s*(\d+)", text)
-        if match:
-            return int(match.group(1)), int(match.group(2))
-
+        from core.screen_grounding import locate_element
+        return locate_element(description, window_title=window_title, refine=True)
     except Exception as e:
         print(f"[ComputerControl] ⚠️ screen_find failed: {e}")
-
-    return None
+        return None
 
 def computer_control(
     parameters: dict,
@@ -644,22 +628,71 @@ def computer_control(
                 clear_first=params.get("clear_first", True),
             )
 
+        if action == "cursor_info":
+            from core.mouse_controller import get_mouse_controller
+            info = get_mouse_controller().cursor_info()
+            vs = info["virtual_screen"]
+            return (
+                f"Cursor at ({info['x']}, {info['y']}) [screen {vs['width']}×{vs['height']}, "
+                f"DPI {info['dpi_scale']}x, mouse_ctrl={'ON' if info['mouse_control_enabled'] else 'OFF'}] "
+                f"| Foreground: '{info['foreground_window']}' ({info['foreground_process']}) "
+                f"| Under cursor: '{info['window_under_cursor']}'"
+                + (f" / control '{info['control_under_cursor']}'" if info["control_under_cursor"] else "")
+            )
+
         if action in ("click", "left_click"):
-            return _click(params.get("x"), params.get("y"), "left", 1)
+            return _click(
+                params.get("x"), params.get("y"),
+                params.get("button", "left"), int(params.get("clicks", 1)),
+                speed=params.get("speed", "natural"),
+                verify=bool(params.get("verify", True)),
+                preview=bool(params.get("preview", True)),
+                label=str(params.get("description", "")),
+            )
 
         if action == "double_click":
-            return _click(params.get("x"), params.get("y"), "left", 2)
+            return _click(params.get("x"), params.get("y"), "left", 2, speed=params.get("speed", "natural"), verify=bool(params.get("verify", True)), preview=bool(params.get("preview", True)))
+
+        if action == "triple_click":
+            return _click(params.get("x"), params.get("y"), "left", 3, speed=params.get("speed", "natural"), verify=bool(params.get("verify", True)), preview=bool(params.get("preview", True)))
 
         if action == "right_click":
-            return _click(params.get("x"), params.get("y"), "right", 1)
+            return _click(params.get("x"), params.get("y"), "right", 1, speed=params.get("speed", "natural"), verify=bool(params.get("verify", True)), preview=bool(params.get("preview", True)))
+
+        if action == "middle_click":
+            return _click(params.get("x"), params.get("y"), "middle", 1, speed=params.get("speed", "natural"), verify=bool(params.get("verify", True)), preview=bool(params.get("preview", True)))
 
         if action == "move":
-            return _move(int(params.get("x", 0)), int(params.get("y", 0)))
+            return _move(int(params.get("x", 0)), int(params.get("y", 0)), speed=params.get("speed", "natural"))
+
+        if action == "relative_move":
+            from core.mouse_controller import get_mouse_controller, MOUSE_CANCEL_TOKEN
+            MOUSE_CANCEL_TOKEN.reset()
+            res = get_mouse_controller().relative_move(int(params.get("dx", 0)), int(params.get("dy", 0)), speed=params.get("speed", "natural"))
+            return f"Mouse → ({res['x']}, {res['y']})" if res.get("ok") else (res.get("detail") or "Relative move failed.")
+
+        if action == "hover":
+            from core.mouse_controller import get_mouse_controller, MOUSE_CANCEL_TOKEN
+            MOUSE_CANCEL_TOKEN.reset()
+            res = get_mouse_controller().hover(int(params.get("x", 0)), int(params.get("y", 0)), hold_ms=int(params.get("hold_ms", 350)), speed=params.get("speed", "natural"))
+            return f"Hovering at ({res['x']}, {res['y']})" if res.get("ok") else (res.get("detail") or "Hover failed.")
+
+        if action == "mouse_down":
+            from core.mouse_controller import get_mouse_controller
+            res = get_mouse_controller().mouse_down(params.get("button", "left"))
+            return f"Mouse button held ({res.get('button')})" if res.get("ok") else (res.get("detail") or "mouse_down failed.")
+
+        if action == "mouse_up":
+            from core.mouse_controller import get_mouse_controller
+            res = get_mouse_controller().mouse_up(params.get("button", "left"))
+            return f"Mouse button released ({res.get('button')})" if res.get("ok") else (res.get("detail") or "mouse_up failed.")
 
         if action == "drag":
             return _drag(
                 int(params.get("x1", 0)), int(params.get("y1", 0)),
                 int(params.get("x2", 0)), int(params.get("y2", 0)),
+                button=params.get("button", "left"),
+                speed=params.get("speed", "natural"),
             )
 
         if action == "hotkey":
@@ -674,6 +707,8 @@ def computer_control(
             return _scroll(
                 direction=params.get("direction", "down"),
                 amount=int(params.get("amount", 3)),
+                at_x=params.get("x"),
+                at_y=params.get("y"),
             )
 
         if action == "copy":
@@ -686,17 +721,35 @@ def computer_control(
             return _screenshot(params.get("path"))
 
         if action == "screen_find":
-            coords = _screen_find(params.get("description", ""))
-            return f"{coords[0]},{coords[1]}" if coords else "NOT_FOUND"
+            hit = _screen_find(params.get("description", ""), window_title=params.get("title", ""))
+            if hit:
+                return f"{hit['x']},{hit['y']} (tier={hit['tier']}, label='{hit['label']}', conf={hit['confidence']})"
+            return "NOT_FOUND"
 
-        if action == "screen_click":
-            desc   = params.get("description", "")
-            coords = _screen_find(desc)
-            if coords:
-                time.sleep(0.2)
-                _click(x=coords[0], y=coords[1])
-                return f"Clicked '{desc}' at {coords}"
-            return f"Element not found on screen: '{desc}'"
+        if action in ("screen_click", "smart_click"):
+            desc = str(params.get("description", "") or params.get("control_name", "")).strip()
+            if not desc:
+                return "Please provide a description of what to click."
+            hit = _screen_find(desc, window_title=params.get("title", ""))
+            if not hit:
+                return f"Element not found on screen: '{desc}'."
+            label = str(hit.get("label") or desc)
+            tx, ty = int(hit["x"]), int(hit["y"])
+            btn = params.get("button", "left")
+            cnt = int(params.get("clicks", 1))
+            from core.mouse_controller import is_destructive_label
+            if is_destructive_label(label) or is_destructive_label(desc):
+                from core import confirm
+                pending = confirm.pending_title()
+                if pending:
+                    return f"Confirmation already pending for: {pending}. Complete or cancel it first."
+                return confirm.request(
+                    key="smart-click",
+                    title=f"Confirm click: '{label[:60]}'",
+                    detail=f"Click ({tx}, {ty}) via {hit['tier']} targeting on '{label}'.",
+                    run=lambda: _click(x=tx, y=ty, button=btn, clicks=cnt, speed=params.get("speed", "natural"), verify=True, preview=True, label=label),
+                )
+            return _click(x=tx, y=ty, button=btn, clicks=cnt, speed=params.get("speed", "natural"), verify=bool(params.get("verify", True)), preview=bool(params.get("preview", True)), label=label) + f" [tier={hit['tier']}, conf={hit['confidence']}]"
 
         if action == "wait":
             secs = float(params.get("seconds", 1.0))
@@ -771,13 +824,13 @@ def computer_control(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "computer_control",
-    "description": "Control the desktop and manage application windows. Can list/focus windows, inspect Windows installer/dialog controls, list or simulate mouse clicks on taskbar icons, and click named controls.",
+    "description": "Full DPI-aware desktop mouse, keyboard, and window control. Supports exact live cursor_info, smooth Bezier cursor move/relative_move/hover/drag, left/right/middle/double/triple click, scroll, 3-tier smart_click (UIA exact -> normalized grid Vision -> zoom crop), taskbar clicks, and confirmation-gated destructive actions.",
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "type | smart_type | click | double_click | right_click | hotkey | press | scroll | move | copy | paste | screenshot | wait | clear_field | focus_window | list_windows | window_controls | click_window_control | taskbar_list | taskbar_click | screen_find | screen_click | random_data | user_data"
+                "description": "cursor_info | move | relative_move | hover | click | double_click | triple_click | right_click | middle_click | mouse_down | mouse_up | drag | scroll | smart_click | screen_find | screen_click | type | smart_type | hotkey | press | copy | paste | screenshot | wait | clear_field | focus_window | list_windows | window_controls | click_window_control | taskbar_list | taskbar_click | random_data | user_data"
             },
             "text": {
                 "type": "STRING",
@@ -785,11 +838,59 @@ TOOL = {
             },
             "x": {
                 "type": "INTEGER",
-                "description": "X coordinate"
+                "description": "Target X coordinate"
             },
             "y": {
                 "type": "INTEGER",
-                "description": "Y coordinate"
+                "description": "Target Y coordinate"
+            },
+            "x1": {
+                "type": "INTEGER",
+                "description": "Drag start X coordinate"
+            },
+            "y1": {
+                "type": "INTEGER",
+                "description": "Drag start Y coordinate"
+            },
+            "x2": {
+                "type": "INTEGER",
+                "description": "Drag end X coordinate"
+            },
+            "y2": {
+                "type": "INTEGER",
+                "description": "Drag end Y coordinate"
+            },
+            "dx": {
+                "type": "INTEGER",
+                "description": "Relative horizontal offset for relative_move"
+            },
+            "dy": {
+                "type": "INTEGER",
+                "description": "Relative vertical offset for relative_move"
+            },
+            "button": {
+                "type": "STRING",
+                "description": "left | right | middle"
+            },
+            "clicks": {
+                "type": "INTEGER",
+                "description": "Click count (1-3)"
+            },
+            "speed": {
+                "type": "STRING",
+                "description": "natural | fast | slow | instant"
+            },
+            "hold_ms": {
+                "type": "INTEGER",
+                "description": "Hover duration in milliseconds (default: 350)"
+            },
+            "verify": {
+                "type": "BOOLEAN",
+                "description": "Check before/after screen diff after click (default: true)"
+            },
+            "preview": {
+                "type": "BOOLEAN",
+                "description": "Show glowing cyan target ring before clicking (default: true)"
             },
             "keys": {
                 "type": "STRING",

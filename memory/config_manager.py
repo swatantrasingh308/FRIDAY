@@ -600,6 +600,14 @@ def get_allow_taskbar_mouse_control() -> bool:
     return bool(load_api_keys().get("allow_taskbar_mouse_control", True))
 
 
+def get_full_mouse_control() -> bool:
+    return bool(load_api_keys().get("full_mouse_control", True))
+
+
+def save_full_mouse_control(enabled: bool) -> None:
+    _patch_config(full_mouse_control=bool(enabled))
+
+
 def get_audio_writer_mode() -> str:
     """'dedicated' (default callback-free dedicated writer thread) or 'legacy' (rollback)."""
     v = str(load_api_keys().get("audio_writer_mode", "dedicated") or "dedicated").strip().lower()

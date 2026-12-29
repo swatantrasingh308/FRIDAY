@@ -15,6 +15,7 @@ export default function HostBridgeApp() {
   const [knowledgeDocs, setKnowledgeDocs] = useState([]);
   const [hostMicMode, setHostMicMode] = useState('active');
   const [briefing, setBriefing] = useState({ active: false, count: 0 });
+  const [mouseControl, setMouseControl] = useState(true);
   const [pendingConfirm, setPendingConfirm] = useState(null);
 
   const clearVisemes = useCallback(() => {
@@ -60,6 +61,9 @@ export default function HostBridgeApp() {
         if (typeof data.briefing_active === 'boolean') {
           setBriefing({ active: data.briefing_active, count: Number(data.briefing_count) || 0 });
         }
+        if (typeof data.mouse_control === 'boolean') {
+          setMouseControl(data.mouse_control);
+        }
         if (data.pending_confirm && data.pending_confirm.title) {
           setPendingConfirm({ title: String(data.pending_confirm.title), detail: String(data.pending_confirm.detail || '') });
         } else {
@@ -95,11 +99,16 @@ export default function HostBridgeApp() {
               if (typeof msg.briefing_active === 'boolean') {
                 setBriefing({ active: msg.briefing_active, count: Number(msg.briefing_count) || 0 });
               }
+              if (typeof msg.mouse_control === 'boolean') {
+                setMouseControl(msg.mouse_control);
+              }
               if ('pending_confirm' in msg) {
                 setPendingConfirm(msg.pending_confirm && msg.pending_confirm.title
                   ? { title: String(msg.pending_confirm.title), detail: String(msg.pending_confirm.detail || '') }
                   : null);
               }
+            } else if (msg.type === 'mouseControl') {
+              setMouseControl(Boolean(msg.enabled));
             } else if (msg.type === 'confirm') {
               setPendingConfirm({ title: String(msg.title || 'Confirm action'), detail: String(msg.detail || '') });
             } else if (msg.type === 'confirmHide') {
@@ -327,6 +336,7 @@ export default function HostBridgeApp() {
       onForgetDoc={hostConnected ? handleForgetDoc : undefined}
       hostMicMode={hostConnected ? hostMicMode : undefined}
       briefing={briefing}
+      mouseControl={mouseControl}
       onBriefingToggle={hostConnected ? handleBriefingToggle : undefined}
       onBriefingRead={hostConnected ? handleBriefingRead : undefined}
       pendingConfirm={pendingConfirm}

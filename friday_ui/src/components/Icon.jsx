@@ -7,6 +7,7 @@ const paths={
  wave:<path d="M2 10v4m4-8v12m4-16v20m4-17v14m4-10v6m4-8v12"/>,
  mic:<><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-4 0h8"/></>,
  hud:<><circle cx="12" cy="12" r="8"/><path d="M12 1v5m0 12v5M1 12h5m12 0h5"/><circle cx="12" cy="12" r="2"/></>,
+ cursor:<path d="M5 3l14 9-6 1.5L10.5 20 5 3z"/>,
  screen:<><rect x="2" y="4" width="20" height="14" rx="1"/><path d="M12 18v4m-5 0h10"/></>,
  memory:<><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></>,
  intelligence:<><path d="M4 8l8-5 8 5v8l-8 5-8-5zM4 8l8 4 8-4M12 3v18M4 16l8-4 8 4"/>{[[4,8],[12,3],[20,8],[20,16],[12,21],[4,16]].map(([x,y])=><circle key={x+','+y} cx={x} cy={y} r="1.5" fill="currentColor"/>)}</>,

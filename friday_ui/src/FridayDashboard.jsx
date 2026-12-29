@@ -22,7 +22,7 @@ const initial=()=>[record('SYS','F.R.I.D.A.Y. interface initialized.')];
  * onAction(action) -> handled boolean/Promise<boolean>, optional
  * onReady(api) exposes speak, playAudio, beginExternal, pushViseme, stop, log.
  */
-export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,onStop,onFileAttach,onFileRemove,knowledgeDocs=[],onForgetDoc,hostMicMode,briefing={active:false,count:0},onBriefingToggle,onBriefingRead,pendingConfirm=null,onConfirm}){
+export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,onStop,onFileAttach,onFileRemove,knowledgeDocs=[],onForgetDoc,hostMicMode,briefing={active:false,count:0},mouseControl=true,onBriefingToggle,onBriefingRead,pendingConfirm=null,onConfirm}){
  const [entries,setEntries]=useState(initial),[files,setFiles]=useState([]),[mode,setMode]=useState('idle');
  const [settings,setSettings]=useState(loadPrefs);
  const [dialog,setDialog]=useState(null),[mic,setMic]=useState(false),[micMode,setMicMode]=useState('active'),[busy,setBusy]=useState(false),[online,setOnline]=useState(navigator.onLine);
@@ -150,7 +150,7 @@ export default function FridayDashboard({onCommand,onAction,onReady,onFeedback,o
  return <main ref={root} className="friday-app">
   <Header/>
   <div className="dashboard">
-   <ControlSidebar onAction={action} settings={settings} mic={mic} online={online} connected={Boolean(onCommand)}/>
+   <ControlSidebar onAction={action} settings={settings} mic={mic} online={online} connected={Boolean(onCommand)} mouseControl={mouseControl}/>
    <section className="center-stage" aria-label="F.R.I.D.A.Y. avatar">
     <BodyStage engine={engine} mic={mic} busy={busy} settings={settings} setSettings={setSettings}/>
     <VoiceVisualizer engine={engine} mode={mode} mic={mic} busy={busy} reduceMotion={settings.reduceMotion}/>

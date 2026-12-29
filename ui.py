@@ -3602,6 +3602,11 @@ class MainWindow(QMainWindow):
                 on_window_closed=self._on_friday_web_closed,
                 on_window_failed=self._on_friday_web_failed,
             )
+            try:
+                from ui_cursor_overlay import init_click_reticle
+                init_click_reticle()
+            except Exception:
+                pass
             self._shell_stack.addWidget(self._friday_web)
             self._shell_stack.setCurrentWidget(self._friday_web)
         except Exception as _fw_err:
@@ -6513,6 +6518,7 @@ class MainWindow(QMainWindow):
             "briefing_toggle": self._toggle_briefing_notes,
             "briefing_read": self._read_verified_briefing_ui,
             "screen": self._toggle_continuous_screen,
+            "mouse_control": self._toggle_full_mouse_control,
             "memory": self._open_memory_panel,
             "intelligence": self._open_intelligence_panel,
             "windows": self._open_windows_skills_panel,
@@ -6787,12 +6793,40 @@ class MainWindow(QMainWindow):
             pending_cf = pending_info()
         except Exception:
             pass
+        mouse_on = True
+        try:
+            from memory.config_manager import get_full_mouse_control
+            mouse_on = get_full_mouse_control()
+        except Exception:
+            pass
         return {
             "mic_mode": getattr(self, "_mic_mode", "active"),
             "briefing_active": b_active,
             "briefing_count": b_count,
+            "mouse_control": mouse_on,
             "pending_confirm": pending_cf,
         }
+
+    def _toggle_full_mouse_control(self) -> None:
+        try:
+            from memory.config_manager import get_full_mouse_control, save_full_mouse_control
+            nxt = not get_full_mouse_control()
+            save_full_mouse_control(nxt)
+            if not nxt:
+                try:
+                    from core.mouse_controller import MOUSE_CANCEL_TOKEN
+                    MOUSE_CANCEL_TOKEN.cancel()
+                except Exception:
+                    pass
+            if getattr(self, "_friday_web", None) is not None:
+                self._friday_web.push_mouse_control(nxt)
+            self._log.append_log(
+                "SYS: Full Mouse Control ENABLED (ESC or corner failsafe aborts anytime)."
+                if nxt else
+                "SYS: Full Mouse Control DISABLED (cursor clicks/drags paused)."
+            )
+        except Exception as e:
+            self._log.append_log(f"ERR: Could not toggle mouse control: {e}")
 
     def _set_mic_mode(self, mode: str, *, log: bool = True) -> str:
         m = str(mode or "active").strip().lower()

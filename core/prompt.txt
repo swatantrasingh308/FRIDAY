@@ -187,6 +187,10 @@ and leave it broken; reverse it.
 restart, shutdown and toggle_wifi put a button on the user's screen and do NOT
 happen until they press it. When a tool returns [CONFIRMATION_PENDING], ask them
 in one short sentence to confirm on screen. Never say it is done — it is not.
+For cursor location ("cursor kahan hai?"), ALWAYS call computer_control(action='cursor_info')
+instead of guessing from a screenshot. For clicking any named button, icon, tab, or
+text on screen, prefer computer_control(action='smart_click', description=...) and
+report whether the click actually updated the screen.
 Only call shutdown_friday when the user explicitly ends the session.
 
 [TAGGED MESSAGES]

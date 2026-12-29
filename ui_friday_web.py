@@ -340,6 +340,7 @@ class _FridayHTTPServer:
                         "mic_mode": st.get("mic_mode", "active"),
                         "briefing_active": bool(st.get("briefing_active", False)),
                         "briefing_count": int(st.get("briefing_count", 0)),
+                        "mouse_control": bool(st.get("mouse_control", True)),
                         "pending_confirm": st.get("pending_confirm"),
                     })
                     return
@@ -385,6 +386,7 @@ class _FridayHTTPServer:
                             "mic_mode": st.get("mic_mode", "active"),
                             "briefing_active": bool(st.get("briefing_active", False)),
                             "briefing_count": int(st.get("briefing_count", 0)),
+                            "mouse_control": bool(st.get("mouse_control", True)),
                             "pending_confirm": st.get("pending_confirm"),
                         })
                         self.wfile.write(f"data: {sync}\n\n".encode("utf-8"))
@@ -665,6 +667,9 @@ class FridayWebView(QWidget):
     def _dispatch_confirm(self, accepted: bool) -> None:
         if self._on_confirm is not None:
             self._on_confirm(bool(accepted))
+
+    def push_mouse_control(self, enabled: bool) -> None:
+        self._hub.publish({"type": "mouseControl", "enabled": bool(enabled)})
 
     def push_confirm(self, title: str, detail: str) -> None:
         self._hub.publish({
