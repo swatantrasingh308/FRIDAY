@@ -2342,14 +2342,25 @@ class FridayLive:
 
         try:
             def _open_mic(dev):
-                return sd.InputStream(
-                    samplerate=SEND_SAMPLE_RATE,
-                    channels=CHANNELS,
-                    dtype="int16",
-                    blocksize=CHUNK_SIZE,
-                    device=dev,
-                    callback=callback,
-                )
+                try:
+                    return sd.InputStream(
+                        samplerate=SEND_SAMPLE_RATE,
+                        channels=CHANNELS,
+                        dtype="int16",
+                        blocksize=CHUNK_SIZE,
+                        latency="high",
+                        device=dev,
+                        callback=callback,
+                    )
+                except Exception:
+                    return sd.InputStream(
+                        samplerate=SEND_SAMPLE_RATE,
+                        channels=CHANNELS,
+                        dtype="int16",
+                        blocksize=CHUNK_SIZE,
+                        device=dev,
+                        callback=callback,
+                    )
 
             # Which microphone. resolve() returns None for "system default" and
             # for a saved device that is no longer present — so a headset
@@ -2890,6 +2901,14 @@ class FridayLive:
                     raw_in, at_wall, tid, sr = vis_q.get(timeout=0.1)
                 except _queue.Empty:
                     continue
+                # Coalesce backlog under heavy CPU so visemes never stall or fall seconds behind audio
+                skipped = 0
+                while skipped < 6:
+                    try:
+                        raw_in, at_wall, tid, sr = vis_q.get_nowait()
+                        skipped += 1
+                    except _queue.Empty:
+                        break
                 t0 = time.monotonic()
                 try:
                     pcm = np.frombuffer(raw_in, dtype=np.int16)
@@ -2973,11 +2992,22 @@ class FridayLive:
         except Exception:
             _sdk_ver = ""
 
+        # Prefer low-jitter Windows WASAPI 48 kHz output (resampled cleanly by StreamingResampler)
+        _out_rate = RECEIVE_SAMPLE_RATE
+        _write_frames = 1440  # 60 ms @ 24 kHz fallback
+        _wasapi = audio_devices.resolve_wasapi_output(_spk_name)
+        if _wasapi is not None:
+            _spk_dev = _wasapi["index"]
+            _host_api = _wasapi["host_api"]
+            _out_rate = int(_wasapi["samplerate"])
+            _write_frames = 2880  # 60 ms @ 48 kHz on WASAPI
+            print(f"[F.R.I.D.A.Y.] 🔊 Switched to low-jitter {_host_api}: {_wasapi['name']} ({_out_rate} Hz)")
+
         writer = DedicatedAudioWriter(
             _open_stream,
             input_rate=RECEIVE_SAMPLE_RATE,
-            output_rate=RECEIVE_SAMPLE_RATE,
-            write_frames=960,                  # 40 ms smooth cadence @ 24 kHz (less GIL/driver stutter)
+            output_rate=_out_rate,
+            write_frames=_write_frames,
             prime_ms=get_audio_prime_ms(),     # default 200 ms adaptive jitter cushion
             prime_timeout_ms=450.0,
             rebuffer_ms=140.0,

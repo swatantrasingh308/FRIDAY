@@ -699,6 +699,15 @@ class DedicatedAudioWriter:
             return list(self._history)[-max(1, limit):]
 
     def _run(self) -> None:
+        # Raise Windows writer thread priority so GIL/UI bursts don't stall speaker writes (no admin needed).
+        try:
+            import os as _os
+            if _os.name == "nt":
+                import ctypes
+                k32 = ctypes.windll.kernel32
+                k32.SetThreadPriority(k32.GetCurrentThread(), 2)  # THREAD_PRIORITY_HIGHEST
+        except Exception:
+            pass
         chunk_bytes_in = (self.write_frames * self.input_rate // self.output_rate) * SAMPLE_WIDTH
         chunk_bytes_in = max(SAMPLE_WIDTH * 64, chunk_bytes_in & ~1)
         rebuffer_bytes = int(self.input_rate * SAMPLE_WIDTH * (self.rebuffer_ms / 1000.0)) & ~1

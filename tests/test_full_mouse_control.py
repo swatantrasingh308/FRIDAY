@@ -56,10 +56,10 @@ class TestFullMouseControl(unittest.TestCase):
         mc_cancel = MouseController(enabled_fn=lambda: True, cancel_token=tok, dry_run=True)
         self.assertEqual(mc_cancel.move(200, 200)["reason"], "cancelled")
 
-        mc_lock = MouseController(enabled_fn=lambda: True, lock_fn=lambda: True, dry_run=True)
+        mc_lock = MouseController(enabled_fn=lambda: True, cancel_token=CancellationToken(), lock_fn=lambda: True, dry_run=True)
         self.assertEqual(mc_lock.drag(10, 10, 200, 200)["reason"], "workstation_locked")
 
-        mc_rl = MouseController(enabled_fn=lambda: True, lock_fn=lambda: False, max_actions_per_min=3, dry_run=True)
+        mc_rl = MouseController(enabled_fn=lambda: True, cancel_token=CancellationToken(), lock_fn=lambda: False, max_actions_per_min=3, dry_run=True)
         self.assertTrue(mc_rl.click(10, 10)["ok"])
         self.assertTrue(mc_rl.click(20, 20)["ok"])
         self.assertTrue(mc_rl.click(30, 30)["ok"])

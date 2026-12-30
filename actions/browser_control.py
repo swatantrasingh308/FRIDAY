@@ -669,19 +669,25 @@ class _BrowserSession:
         return await self.go_to(base + query.replace(" ", "+"))
 
     async def click(self, selector: str = None, text: str = None) -> str:
-        page = await self._get_page()
         try:
+            page = await self._get_page()
+            if page is None or page.is_closed():
+                return "Browser tab is closed — use computer_control(action='smart_click', description=...) on the open Chrome window instead."
             if text:
-                await page.get_by_text(text, exact=False).first.click(timeout=8_000)
+                await page.get_by_text(text, exact=False).first.click(timeout=3_500)
                 return f"Clicked text: '{text}'"
             if selector:
-                await page.click(selector, timeout=8_000)
+                await page.click(selector, timeout=3_500)
                 return f"Clicked selector: {selector}"
             return "No selector or text provided."
         except PlaywrightTimeout:
-            return "Element not found (timeout)."
+            return f"Element '{text or selector}' not found quickly (3.5s timeout). Try smart_click on screen."
         except Exception as e:
-            return f"Click error: {e}"
+            msg = str(e)
+            if "Target page, context or browser has been closed" in msg or "closed" in msg.lower():
+                self._page = None
+                return "Browser session was closed — falling back recommended: use computer_control(action='smart_click') on the visible window."
+            return f"Browser click failed: {msg[:140]}"
 
     async def type_text(self, selector: str = None, text: str = "",
                         clear_first: bool = True) -> str:

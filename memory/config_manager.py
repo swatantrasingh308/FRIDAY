@@ -265,9 +265,9 @@ def get_turn_tuning() -> dict:
 
     return {
         "enabled":    bool(cfg.get("enabled", True)),
-        "silence_ms": _int("silence_ms", 650, 200, 3000),
-        "prefix_ms":  _int("prefix_ms", 180, 0, 1000),
-        # "default" avoids clipping brief pauses mid-sentence while staying snappy.
+        "silence_ms": _int("silence_ms", 480, 200, 3000),
+        "prefix_ms":  _int("prefix_ms", 140, 0, 1000),
+        # "default" avoids clipping brief pauses mid-sentence while 480 ms feels noticeably snappier.
         "end_sensitivity":   str(cfg.get("end_sensitivity", "default")).lower(),
         "start_sensitivity": str(cfg.get("start_sensitivity", "high")).lower(),
     }

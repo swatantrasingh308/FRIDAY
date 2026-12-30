@@ -319,6 +319,54 @@ def _query() -> dict[str, list[str]]:
     return out
 
 
+def resolve_wasapi_output(name: str = "") -> dict | None:
+    """Find a low-jitter Windows WASAPI output endpoint (48 kHz mono) matching `name`
+    (or the system default WASAPI output when `name` is empty). Returns None if unavailable
+    or if transport probe fails so caller falls back cleanly to MME."""
+    try:
+        import platform
+        import sounddevice as sd
+        if platform.system() != "Windows":
+            return None
+        apis = list(sd.query_hostapis())
+        wasapi_idx = next((i for i, a in enumerate(apis) if "wasapi" in str(a.get("name", "")).lower()), None)
+        if wasapi_idx is None:
+            return None
+        devices = list(sd.query_devices())
+        target_low = (name or "").strip().lower()
+        cand_idx = None
+        if target_low:
+            for i, d in enumerate(devices):
+                if d.get("hostapi") == wasapi_idx and d.get("max_output_channels", 0) > 0:
+                    dn = (d.get("name") or "").strip().lower()
+                    if dn == target_low or target_low in dn or dn.startswith(target_low[:24]):
+                        cand_idx = i
+                        break
+        if cand_idx is None:
+            def_out = apis[wasapi_idx].get("default_output_device", -1)
+            if isinstance(def_out, int) and def_out >= 0:
+                cand_idx = def_out
+        if cand_idx is None:
+            return None
+        # Probe 48 kHz mono raw output (uses StreamingResampler 24->48 kHz in DedicatedAudioWriter)
+        st = sd.RawOutputStream(samplerate=48000, channels=1, dtype="int16", blocksize=2880, device=cand_idx)
+        st.start()
+        t0 = time.monotonic()
+        st.write(bytes(int(48000 * 0.25) * 2))
+        el = time.monotonic() - t0
+        st.stop(); st.close()
+        if el < 0.12:
+            return None
+        return {
+            "index": cand_idx,
+            "name": (devices[cand_idx].get("name") or "").strip(),
+            "host_api": "Windows WASAPI",
+            "samplerate": 48000,
+        }
+    except Exception:
+        return None
+
+
 def prefetch() -> None:
     """Warm the cache on a background thread. Called once at startup so the
     settings drawer never pays for enumeration on the Qt thread."""
